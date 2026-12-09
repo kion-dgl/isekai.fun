@@ -48,6 +48,7 @@ export interface IsekaiEvent {
   wasGutterHook: boolean;
   wasCliffEdge: boolean;
   wasWilhelmScream: boolean;
+  wasDevSplat?: boolean;
   timestamp: number;
 }
 

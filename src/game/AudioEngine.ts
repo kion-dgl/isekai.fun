@@ -190,6 +190,53 @@ export class AudioEngine {
     sub.stop(now + 0.2);
   }
 
+  /**
+   * Comical deadpan thud + wet squelch for the @WagieWeeb cameo (no magical isekai chime!).
+   */
+  public playDevSplat(): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Heavy dull cartoon thud
+    const thud = ctx.createOscillator();
+    const thudGain = ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(145, now);
+    thud.frequency.exponentialRampToValueAtTime(36, now + 0.22);
+    thudGain.gain.setValueAtTime(0.32, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    thud.connect(thudGain);
+    thudGain.connect(ctx.destination);
+    thud.start(now);
+    thud.stop(now + 0.26);
+
+    // Filtered noise squelch
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(920, now);
+      bp.frequency.exponentialRampToValueAtTime(220, now + 0.28);
+      bp.Q.value = 3.2;
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, now);
+      nGain.gain.linearRampToValueAtTime(0.28, now + 0.02);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+      noise.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(now);
+      noise.stop(now + 0.32);
+    }
+  }
+
   public playHorn(): void {
     if (this.muted) return;
     this.unlock();

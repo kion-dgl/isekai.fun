@@ -246,6 +246,7 @@ export class GameEngine {
     this.scene.add(this.track.group);
 
     this.physics.setTrack(this.track, carrySpeedMs);
+    this.truck.clearTireStreaks();
     this.moots.setTrack(this.track);
     this.moots.setRoster(this.currentRoster);
     this.syncTruckTransform();
@@ -495,7 +496,7 @@ export class GameEngine {
       st.travelYaw,
       st.speedMs,
       st.isFalling,
-      (profile, isCliffEdge, hitPos, launchVel) => {
+      (profile, isCliffEdge, hitPos, launchVel, wasDevSplat) => {
         this.combo += 1;
         if (this.combo > this.maxCombo) this.maxCombo = this.combo;
         this.comboTimer = this.comboDuration;
@@ -516,35 +517,52 @@ export class GameEngine {
         });
 
         const basePts = 1000 + Math.round(speedKmh * 5);
-      const driftMult = st.isDrifting ? 1.5 : 1.0;
-      const gutterMult = st.isGutterHook ? 2.0 : 1.0;
-      const cliffMult = isCliffEdge ? 2.5 : 1.0;
-      const points = Math.round(
-        basePts * driftMult * gutterMult * cliffMult * this.stageConfig.scoreMultiplier * this.combo
-      );
-      this.mootPoints += points;
+        const driftMult = st.isDrifting ? 1.5 : 1.0;
+        const gutterMult = st.isGutterHook ? 2.0 : 1.0;
+        const cliffMult = isCliffEdge ? 2.5 : 1.0;
+        const points = Math.round(
+          basePts * driftMult * gutterMult * cliffMult * this.stageConfig.scoreMultiplier * this.combo
+        );
+        this.mootPoints += points;
 
-      this.hitStopTimer = 0.04;
-      this.screenShake = Math.min(0.65, this.screenShake + 0.34);
-      this.audio.playIsekaiPortal(this.combo);
-      const wasWilhelmScream = this.audio.playMootScream();
+        this.hitStopTimer = wasDevSplat ? 0.065 : 0.04;
+        this.screenShake = Math.min(0.65, this.screenShake + 0.34);
 
-      const ev: IsekaiEvent = {
-        moot: profile,
-        animeTitle: generateIsekaiTitle(profile.handle, speedKmh),
-        points,
-        combo: this.combo,
-        speedKmh: Math.round(speedKmh),
-        stageNumber: this.stageNumber,
-        wasDrifting: st.isDrifting,
-        wasGutterHook: st.isGutterHook,
-        wasCliffEdge: isCliffEdge,
-        wasWilhelmScream,
-        timestamp: performance.now(),
-      };
-      this.events.push(ev);
-      this.callbacks.onIsekai(ev);
-    });
+        if (wasDevSplat) {
+          this.truck.triggerRedTireStreaks(14);
+          this.audio.playDevSplat();
+        } else {
+          this.audio.playIsekaiPortal(this.combo);
+        }
+        const wasWilhelmScream = this.audio.playMootScream();
+
+        const devLines = [
+          `@WagieWeeb did NOT get isekai'd. Just flat on the road.`,
+          `No portal opened for @WagieWeeb. Truck-kun kept driving.`,
+          `The Goddess declined @WagieWeeb's transfer request.`,
+        ];
+        const animeTitle = wasDevSplat
+          ? devLines[Math.floor(Math.random() * devLines.length)]
+          : generateIsekaiTitle(profile.handle, speedKmh);
+
+        const ev: IsekaiEvent = {
+          moot: profile,
+          animeTitle,
+          points,
+          combo: this.combo,
+          speedKmh: Math.round(speedKmh),
+          stageNumber: this.stageNumber,
+          wasDrifting: st.isDrifting,
+          wasGutterHook: st.isGutterHook,
+          wasCliffEdge: isCliffEdge,
+          wasWilhelmScream,
+          wasDevSplat,
+          timestamp: performance.now(),
+        };
+        this.events.push(ev);
+        this.callbacks.onIsekai(ev);
+      }
+    );
 
     this.audio.updateContinuous(!st.isFalling, st.rpmNorm, st.speedMs, st.slipAngle, st.isDrifting);
     this.music.updateDynamic(rawDt, st.isDrifting, st.isGutterHook, st.isFalling, this.stageConfig.musicBaseRate);

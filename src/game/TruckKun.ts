@@ -24,6 +24,13 @@ export class TruckKun {
 
   private readonly particles: Particle[] = [];
   private readonly particleRoot = new THREE.Group();
+  private readonly tireStreakRoot = new THREE.Group();
+  private readonly tireStreaks: THREE.Mesh[] = [];
+  private readonly streakUnitGeo = new THREE.PlaneGeometry(0.32, 1.0);
+  private redStreakDistRemaining = 0;
+  private redStreakTotalDist = 14;
+  private lastRearLeftPos: THREE.Vector3 | null = null;
+  private lastRearRightPos: THREE.Vector3 | null = null;
   private readonly smokeGeo = new THREE.DodecahedronGeometry(0.32, 0);
   private readonly sparkGeo = new THREE.BoxGeometry(0.1, 0.1, 0.45);
   private readonly smokeMat = new THREE.MeshBasicMaterial({
@@ -58,6 +65,66 @@ export class TruckKun {
     this.buildHeadlights();
     scene.add(this.root);
     scene.add(this.particleRoot);
+    scene.add(this.tireStreakRoot);
+  }
+
+  /**
+   * Paints fading dark-red tire tracks on the asphalt behind Truck-kun's rear wheels
+   * for `distanceMeters` (triggered when running over @WagieWeeb!).
+   */
+  public triggerRedTireStreaks(distanceMeters = 14): void {
+    this.redStreakTotalDist = distanceMeters;
+    this.redStreakDistRemaining = distanceMeters;
+    this.lastRearLeftPos = this.getRearWheelWorldPos(-0.92);
+    this.lastRearRightPos = this.getRearWheelWorldPos(0.92);
+  }
+
+  public clearTireStreaks(): void {
+    this.redStreakDistRemaining = 0;
+    this.lastRearLeftPos = null;
+    this.lastRearRightPos = null;
+    for (const m of this.tireStreaks) {
+      this.tireStreakRoot.remove(m);
+      (m.material as THREE.Material).dispose();
+    }
+    this.tireStreaks.length = 0;
+  }
+
+  private getRearWheelWorldPos(sideX: number): THREE.Vector3 {
+    const p = new THREE.Vector3(sideX, 0.075, -1.18);
+    this.root.localToWorld(p);
+    return p;
+  }
+
+  private addRedStreakSegment(prev: THREE.Vector3, curr: THREE.Vector3, opacity: number): void {
+    const delta = new THREE.Vector3().subVectors(curr, prev);
+    const len = delta.length();
+    if (len < 0.12) return;
+
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x9e0715,
+      transparent: true,
+      opacity: Math.max(0.05, Math.min(0.86, opacity)),
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    });
+    const quad = new THREE.Mesh(this.streakUnitGeo, mat);
+    quad.position.copy(prev).add(curr).multiplyScalar(0.5);
+    // Align quad along the exact 3D travel vector on the downhill slope
+    const midTarget = curr.clone();
+    quad.lookAt(midTarget);
+    quad.rotateX(Math.PI / 2);
+    quad.scale.set(1, len + 0.08, 1);
+
+    this.tireStreakRoot.add(quad);
+    this.tireStreaks.push(quad);
+    if (this.tireStreaks.length > 160) {
+      const old = this.tireStreaks.shift()!;
+      this.tireStreakRoot.remove(old);
+      (old.material as THREE.Material).dispose();
+    }
   }
 
   private createSideDecalTexture(): THREE.CanvasTexture {
@@ -377,6 +444,31 @@ export class TruckKun {
         this.sparkAccum -= 1;
         const side = slipAngle >= 0 ? -0.95 : 0.95;
         this.spawnParticle('spark', side, 0.25, 0.6);
+      }
+    }
+
+    // Red tire streaks after running over @WagieWeeb!
+    if (this.redStreakDistRemaining > 0 && Math.abs(speedMs) > 0.8) {
+      const currL = this.getRearWheelWorldPos(-0.92);
+      const currR = this.getRearWheelWorldPos(0.92);
+      if (this.lastRearLeftPos && this.lastRearRightPos) {
+        const stepDist = currL.distanceTo(this.lastRearLeftPos);
+        if (stepDist >= 0.42) {
+          const fade = Math.max(0, this.redStreakDistRemaining / Math.max(1, this.redStreakTotalDist));
+          const opacity = 0.84 * fade * fade;
+          this.addRedStreakSegment(this.lastRearLeftPos, currL, opacity);
+          this.addRedStreakSegment(this.lastRearRightPos, currR, opacity);
+          this.lastRearLeftPos.copy(currL);
+          this.lastRearRightPos.copy(currR);
+          this.redStreakDistRemaining = Math.max(0, this.redStreakDistRemaining - stepDist);
+          if (this.redStreakDistRemaining <= 0) {
+            this.lastRearLeftPos = null;
+            this.lastRearRightPos = null;
+          }
+        }
+      } else {
+        this.lastRearLeftPos = currL;
+        this.lastRearRightPos = currR;
       }
     }
 

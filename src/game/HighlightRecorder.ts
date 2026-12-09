@@ -204,6 +204,13 @@ export async function renderHighlightClip(opts: {
         actor.body.rotation.set(0, f.travelYaw + Math.PI, 0);
         actor.body.scale.setScalar(1);
         actor.portalGroup.visible = false;
+      } else if (actor.hit.launchVy === 0) {
+        // @WagieWeeb cameo: stays flat on the road with NO isekai portal!
+        actor.root.visible = true;
+        actor.root.position.set(actor.hit.x, actor.hit.y + 0.16, actor.hit.z);
+        actor.body.rotation.set(Math.PI / 2, f.travelYaw, 0);
+        actor.body.scale.set(1.08, 1.0, 0.25);
+        actor.portalGroup.visible = false;
       } else {
         actor.root.visible = dtHit < 1.45;
         actor.root.position.set(

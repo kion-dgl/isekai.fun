@@ -2,6 +2,19 @@ import * as THREE from 'three';
 import { MootProfile } from '../types';
 import { TougeTrack } from './Track';
 
+export function isDevCameoHandle(handle: string): boolean {
+  return handle.trim().replace(/^@+/, '').toLowerCase() === 'wagieweeb';
+}
+
+const WAGIEWEEB_CAMEO_PROFILE: MootProfile = {
+  handle: '@WagieWeeb',
+  displayName: 'Kion',
+  accentColor: '#ff2a55',
+  avatarUrl: `/api/avatar?url=${encodeURIComponent(
+    'https://pbs.twimg.com/profile_images/2129806643961495552/81n70SPJ_200x200.jpg'
+  )}`,
+};
+
 interface MootEntity {
   profile: MootProfile;
   root: THREE.Group;
@@ -9,15 +22,25 @@ interface MootEntity {
   leftArm: THREE.Mesh;
   rightArm: THREE.Mesh;
   targetRing: THREE.Mesh;
+  nametagSprite: THREE.Sprite;
+  bloodPool: THREE.Group | null;
+  isDevCameo: boolean;
   trackIndex: number;
   baseLateral: number;
   patrolPhase: number;
   patrolAmp: number;
   isCliffEdge: boolean;
-  state: 'active' | 'launched' | 'done';
+  state: 'active' | 'launched' | 'splatted' | 'done';
   launchVel: THREE.Vector3;
   launchSpin: THREE.Vector3;
   stateTimer: number;
+}
+
+interface BloodDroplet {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  groundY: number;
+  settled: boolean;
 }
 
 interface IsekaiPortalFx {
@@ -32,10 +55,20 @@ export class MootManager {
   public readonly group = new THREE.Group();
   private moots: MootEntity[] = [];
   private portals: IsekaiPortalFx[] = [];
+  private droplets: BloodDroplet[] = [];
   private roster: MootProfile[] = [];
 
   private readonly portalRingGeo = new THREE.TorusGeometry(2.1, 0.22, 10, 28);
   private readonly portalBeamGeo = new THREE.CylinderGeometry(1.75, 2.35, 38, 16, 1, true);
+  private readonly bloodDropGeo = new THREE.SphereGeometry(0.11, 6, 6);
+  private readonly bloodPoolMat = new THREE.MeshStandardMaterial({
+    color: 0x8f0612,
+    emissive: 0x2a0004,
+    roughness: 0.18,
+    metalness: 0.08,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  });
   private track: TougeTrack;
 
   constructor(scene: THREE.Scene, track: TougeTrack) {
@@ -57,7 +90,7 @@ export class MootManager {
     let seed = 0;
     for (let i = 0; i < this.moots.length; i++) {
       const m = this.moots[i];
-      if (m.state !== 'active' || m.trackIndex <= currentTrackIndex + 10) continue;
+      if (m.state !== 'active' || m.isDevCameo || m.trackIndex <= currentTrackIndex + 10) continue;
       const profile = profiles[seed % profiles.length];
       seed++;
       this.group.remove(m.root);
@@ -76,25 +109,47 @@ export class MootManager {
 
   public setRoster(profiles: MootProfile[]): void {
     this.clearAll();
-    this.roster = profiles;
+    const nonDevProfiles = profiles.filter((p) => !isDevCameoHandle(p.handle));
+    this.roster = nonDevProfiles.length > 0 ? nonDevProfiles : profiles;
+    const existingDev = profiles.find((p) => isDevCameoHandle(p.handle));
+    const devProfile: MootProfile = existingDev
+      ? {
+          ...WAGIEWEEB_CAMEO_PROFILE,
+          avatarUrl: existingDev.avatarUrl || WAGIEWEEB_CAMEO_PROFILE.avatarUrl,
+        }
+      : WAGIEWEEB_CAMEO_PROFILE;
+
     const N = this.track.samples.length;
     const stageNum = this.track.config.stageNumber;
 
     let seed = 0;
-    const spawn = (trackIndex: number, lateral: number, isCliffEdge: boolean, patrolAmp: number) => {
+    const spawn = (
+      trackIndex: number,
+      lateral: number,
+      isCliffEdge: boolean,
+      patrolAmp: number,
+      overrideProfile?: MootProfile
+    ) => {
       const idx = THREE.MathUtils.clamp(trackIndex, 14, N - 10);
-      const profile = this.roster[seed % this.roster.length];
+      const profile = overrideProfile ?? this.roster[seed % this.roster.length];
       const entity = this.createMootEntity(profile, idx, lateral, isCliffEdge, patrolAmp, seed);
       seed++;
       this.moots.push(entity);
       this.group.add(entity.root);
     };
 
-    // 1. Safe/mid-lane warm-up & rhythmic touge targets (more weaving on higher stages!)
+    // 1. Safe/mid-lane warm-up & rhythmic touge targets (guarantee @WagieWeeb cameo for EVERYONE early on!)
     const safeIndices = [24, 42, 62, 128, 152, 206, 238, 294, 326, 360, 378];
-    const safeOffsets = [0, -1.6, 1.8, -1.3, 1.6, 0.4, -1.8, 1.7, -1.0, 1.9, 0];
+    const safeOffsets = [0, -0.4, 1.8, -1.3, 1.6, 0.4, -1.8, 1.7, -1.0, 1.9, 0];
     const weaveAmp = stageNum >= 2 ? 1.8 : 1.1;
-    safeIndices.forEach((idx, i) => spawn(idx, safeOffsets[i % safeOffsets.length], false, weaveAmp));
+    safeIndices.forEach((idx, i) => {
+      if (i === 1) {
+        // Prime center-ish spot so every player sees @WagieWeeb waving right in the road!
+        spawn(idx, -0.35, false, 0.45, devProfile);
+      } else {
+        spawn(idx, safeOffsets[i % safeOffsets.length], false, weaveAmp);
+      }
+    });
 
     // 2. HIGH-RISK CLIFF-EDGE CLUSTERS (more clusters & closer to the edge on Stage 2+!)
     const clusterCenters =
@@ -149,6 +204,10 @@ export class MootManager {
       this.group.remove(p.group);
     }
     this.portals = [];
+    for (const d of this.droplets) {
+      this.group.remove(d.mesh);
+    }
+    this.droplets = [];
   }
 
   private createFaceTexture(profile: MootProfile, isCliffEdge: boolean): THREE.CanvasTexture {
@@ -293,7 +352,8 @@ export class MootManager {
     head.position.set(0, 2.08, 0);
 
     bodyGroup.add(legL, legR, torso, leftArm, rightArm, head);
-    root.add(this.createNametagSprite(profile, isCliffEdge));
+    const nametagSprite = this.createNametagSprite(profile, isCliffEdge);
+    root.add(nametagSprite);
 
     // Gold glowing target ring for high-risk cliff-edge moots!
     const targetRing = new THREE.Mesh(
@@ -316,6 +376,9 @@ export class MootManager {
       leftArm,
       rightArm,
       targetRing,
+      nametagSprite,
+      bloodPool: null,
+      isDevCameo: isDevCameoHandle(profile.handle),
       trackIndex,
       baseLateral,
       patrolPhase: seed * 1.23,
@@ -354,7 +417,8 @@ export class MootManager {
       profile: MootProfile,
       isCliffEdge: boolean,
       hitPos: THREE.Vector3,
-      launchVel: THREE.Vector3
+      launchVel: THREE.Vector3,
+      wasDevSplat: boolean
     ) => void
   ): void {
     // Generous arcade hit radius so tail-whipping cliff drifts scoop clusters cleanly!
@@ -378,9 +442,21 @@ export class MootManager {
           const dy = Math.abs(truckPos.y - m.root.position.y);
           if (dx * dx + dz * dz <= hitRadiusSq && dy < 3.6) {
             const hitPos = m.root.position.clone();
-            this.launchIntoIsekai(m, truckYaw, truckSpeedMs);
-            onIsekaiHit(m.profile, m.isCliffEdge, hitPos, m.launchVel.clone());
+            if (m.isDevCameo) {
+              this.splatOnAsphalt(m, truckYaw);
+              onIsekaiHit(m.profile, m.isCliffEdge, hitPos, new THREE.Vector3(0, 0, 0), true);
+            } else {
+              this.launchIntoIsekai(m, truckYaw, truckSpeedMs);
+              onIsekaiHit(m.profile, m.isCliffEdge, hitPos, m.launchVel.clone(), false);
+            }
           }
+        }
+      } else if (m.state === 'splatted') {
+        // @WagieWeeb stays right there on the asphalt as a small crimson pool spreads underneath!
+        m.stateTimer += dt;
+        if (m.bloodPool) {
+          const grow = Math.min(1, 0.16 + m.stateTimer * 1.9);
+          m.bloodPool.scale.set(grow, 1, grow);
         }
       } else if (m.state === 'launched') {
         m.stateTimer += dt;
@@ -400,6 +476,18 @@ export class MootManager {
       }
     }
 
+    // Settle tiny crimson splash droplets onto the road next to @WagieWeeb
+    for (const d of this.droplets) {
+      if (d.settled) continue;
+      d.vel.y -= 18 * dt;
+      d.mesh.position.addScaledVector(d.vel, dt);
+      if (d.mesh.position.y <= d.groundY) {
+        d.mesh.position.y = d.groundY;
+        d.mesh.scale.set(1.8, 0.14, 1.8);
+        d.settled = true;
+      }
+    }
+
     for (let i = this.portals.length - 1; i >= 0; i--) {
       const fx = this.portals[i];
       fx.age += dt;
@@ -415,6 +503,59 @@ export class MootManager {
       fx.beam.scale.set(1.2 - p * 0.9, 1, 1.2 - p * 0.9);
       (fx.ring.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.95;
       (fx.beam.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.52;
+    }
+  }
+
+  private splatOnAsphalt(m: MootEntity, truckYaw: number): void {
+    m.state = 'splatted';
+    m.stateTimer = 0;
+    m.targetRing.visible = false;
+
+    // Flatten face-down on the road right where Truck-kun ran over him!
+    m.bodyGroup.rotation.order = 'YXZ';
+    m.bodyGroup.rotation.set(Math.PI / 2, truckYaw, 0);
+    m.bodyGroup.scale.set(1.08, 1.0, 0.25);
+    m.bodyGroup.position.set(-Math.sin(truckYaw) * 0.9, 0.16, -Math.cos(truckYaw) * 0.9);
+    m.leftArm.rotation.z = 1.32;
+    m.rightArm.rotation.z = -1.32;
+    m.nametagSprite.position.set(0, 1.55, 0);
+
+    // Small glossy crimson pool spreading under his flattened body
+    const poolGroup = new THREE.Group();
+    poolGroup.position.set(0, 0.055, 0);
+    const blobs: Array<[number, number, number]> = [
+      [0, 0, 1.25],
+      [0.62, 0.35, 0.68],
+      [-0.58, -0.32, 0.62],
+      [0.25, -0.68, 0.48],
+    ];
+    for (const [bx, bz, r] of blobs) {
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(r, 18), this.bloodPoolMat);
+      disc.rotation.x = -Math.PI / 2;
+      disc.position.set(bx, 0, bz);
+      poolGroup.add(disc);
+    }
+    poolGroup.scale.set(0.16, 1, 0.16);
+    m.root.add(poolGroup);
+    m.bloodPool = poolGroup;
+
+    // Small comical crimson splash droplets that land right around him
+    for (let i = 0; i < 7; i++) {
+      const mesh = new THREE.Mesh(this.bloodDropGeo, this.bloodPoolMat);
+      mesh.position.set(
+        m.root.position.x + (Math.random() - 0.5) * 0.6,
+        m.root.position.y + 0.45,
+        m.root.position.z + (Math.random() - 0.5) * 0.6
+      );
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 2.0 + Math.random() * 3.4;
+      this.group.add(mesh);
+      this.droplets.push({
+        mesh,
+        vel: new THREE.Vector3(Math.cos(angle) * spd, 2.5 + Math.random() * 2.8, Math.sin(angle) * spd),
+        groundY: m.root.position.y + 0.06,
+        settled: false,
+      });
     }
   }
 

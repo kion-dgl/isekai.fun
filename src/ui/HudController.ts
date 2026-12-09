@@ -67,6 +67,7 @@ export class HudController {
   private readonly driftAngleEl = document.getElementById('hud-drift-angle')!;
 
   private readonly toastEl = document.getElementById('isekai-toast')!;
+  private readonly toastKickerEl = document.querySelector('#isekai-toast .toast-kicker')!;
   private readonly toastTitleEl = document.getElementById('toast-title')!;
   private readonly toastPointsEl = document.getElementById('toast-points')!;
 
@@ -823,9 +824,13 @@ export class HudController {
   }
 
   public onIsekai(ev: IsekaiEvent): void {
+    this.toastKickerEl.textContent = ev.wasDevSplat
+      ? '☠ NO ISEKAI FOR THE DEV ☠'
+      : '✦ ISEKAI DELIVERED! ✦';
     this.toastTitleEl.textContent = ev.animeTitle;
     const tags = [
       `+${ev.points.toLocaleString()} PTS`,
+      ev.wasDevSplat ? '🩸 ROADKILL DEV CAMEO' : '',
       ev.wasWilhelmScream ? '🔊 WILHELM SCREAM!! (5%)' : '',
       ev.wasCliffEdge ? '★ CLIFF EDGE x2.5!' : '',
       ev.wasDrifting ? 'DRIFT x1.5' : '',
