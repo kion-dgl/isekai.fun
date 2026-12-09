@@ -466,7 +466,7 @@ async function handleLeaderboardSubmit(request: Request, env: Env): Promise<Resp
   if (
     !Number.isFinite(score) ||
     score <= 0 ||
-    score > 5_000_000 ||
+    score > 2_000_000_000 ||
     stageNumber < 1 ||
     stageNumber > 4 ||
     !['cleared', 'cliff_fall', 'timeout'].includes(outcome) ||
