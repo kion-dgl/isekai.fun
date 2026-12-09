@@ -1,10 +1,21 @@
-import { GameEngine } from '../game/GameEngine';
+import {
+  consumePendingRun,
+  fetchGlobalLeaderboard,
+  fetchMe,
+  fetchMootsFromApi,
+  GlobalLeaderboardEntry,
+  logoutX,
+  SessionUser,
+  stashPendingRun,
+  submitGlobalScore,
+} from '../api/client';
 import { parseHandlesToMoots } from '../data/mockMoots';
-import { GameMode, IsekaiEvent, RunSummary, StageConfig, TelemetrySnapshot } from '../types';
+import { GameEngine } from '../game/GameEngine';
+import { GameMode, IsekaiEvent, MootProfile, RunSummary, StageConfig, TelemetrySnapshot } from '../types';
 
 const LEADERBOARD_KEY = 'truckkun_stages_lb_v3';
 
-interface LeaderboardEntry {
+interface LocalLeaderboardEntry {
   score: number;
   isekaiCount: number;
   stageLabel: string;
@@ -22,6 +33,13 @@ export class HudController {
   private readonly stageBannerEl = document.getElementById('stage-banner')!;
   private readonly stageBannerTitleEl = document.getElementById('stage-banner-title')!;
   private readonly stageBannerSubEl = document.getElementById('stage-banner-sub')!;
+
+  private readonly xLoginBtn = document.getElementById('btn-x-login')!;
+  private readonly xUserChipEl = document.getElementById('x-user-chip')!;
+  private readonly xUserAvatarEl = document.getElementById('x-user-avatar') as HTMLImageElement;
+  private readonly xUserHandleEl = document.getElementById('x-user-handle')!;
+  private readonly xLogoutBtn = document.getElementById('btn-x-logout')!;
+  private readonly authNoticeEl = document.getElementById('auth-notice')!;
 
   private readonly scoreEl = document.getElementById('hud-score')!;
   private readonly isekaiCountEl = document.getElementById('hud-isekai-count')!;
@@ -47,11 +65,17 @@ export class HudController {
   private readonly toastTitleEl = document.getElementById('toast-title')!;
   private readonly toastPointsEl = document.getElementById('toast-points')!;
 
+  private readonly mootFetchInput = document.getElementById('moot-fetch-handle') as HTMLInputElement;
+  private readonly mootFetchBtn = document.getElementById('btn-fetch-moots') as HTMLButtonElement;
+  private readonly mootFetchStatusEl = document.getElementById('moot-fetch-status')!;
+  private readonly rosterSourcePillEl = document.getElementById('roster-source-pill')!;
   private readonly mootInput = document.getElementById('moot-input') as HTMLTextAreaElement;
+
   private readonly minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
   private readonly minimapCtx = this.minimapCanvas.getContext('2d')!;
 
   private readonly menuLbWrap = document.getElementById('menu-leaderboard')!;
+  private readonly menuLbTitle = document.getElementById('menu-leaderboard-title')!;
   private readonly menuLbList = document.getElementById('menu-leaderboard-list')!;
 
   private readonly reportCardEl = document.getElementById('report-card')!;
@@ -74,6 +98,10 @@ export class HudController {
   private readonly bdClearMetaEl = document.getElementById('bd-clear-meta')!;
   private readonly bdClearPtsEl = document.getElementById('bd-clear-pts')!;
 
+  private readonly lbCtaBoxEl = document.getElementById('lb-cta-box')!;
+  private readonly lbCtaTextEl = document.getElementById('lb-cta-text')!;
+  private readonly claimXBtn = document.getElementById('btn-claim-x')!;
+
   private readonly musicFileInput = document.getElementById('music-file-input') as HTMLInputElement;
   private readonly musicStatusEl = document.getElementById('music-status')!;
   private readonly clearMusicBtn = document.getElementById('btn-clear-music')!;
@@ -84,13 +112,18 @@ export class HudController {
   private lastSummary: RunSummary | null = null;
   private reportOpen = false;
 
+  private currentUser: SessionUser | null = null;
+  private globalEntries: GlobalLeaderboardEntry[] | null = null;
+  // Preserve rich avatarUrls fetched from twitterapi.io keyed by lowercase @handle
+  private fetchedMootMap = new Map<string, MootProfile>();
+
   constructor(private readonly engine: GameEngine) {
     this.bindButtons();
     this.bindTouchControls();
     this.bindMusicUpload();
-    this.renderLeaderboard();
+    this.handleUrlAuthParams();
+    void this.initOnlineState();
 
-    // Instant QWOP-style 1-key retry when report screen is up!
     window.addEventListener('keydown', (e) => {
       if (!this.reportOpen) return;
       if (e.code === 'KeyR' || e.code === 'Enter' || e.code === 'Space') {
@@ -100,7 +133,122 @@ export class HudController {
     });
   }
 
+  private handleUrlAuthParams(): void {
+    const url = new URL(window.location.href);
+    const authErr = url.searchParams.get('auth_error');
+    const handle = url.searchParams.get('handle');
+    const loggedIn = url.searchParams.get('logged_in');
+
+    if (authErr) {
+      let msg = 'X sign-in failed. Please try again.';
+      if (authErr === 'not_allowlisted') {
+        msg = `Closed Testing Mode: @${handle || 'your account'} isn't on the tester list yet (currently @WagieWeeb & @TheKingOfStank). You can still play as a guest!`;
+      } else if (authErr === 'missing_x_config') {
+        msg = 'X OAuth credentials (X_CLIENT_ID / X_CLIENT_SECRET) are not configured on Cloudflare yet.';
+      } else if (authErr === 'access_denied') {
+        msg = 'X sign-in was cancelled.';
+      }
+      this.showAuthNotice(msg, 'warn');
+    } else if (loggedIn === '1') {
+      this.showAuthNotice('Signed in with X! Your scores now post to the Global Leaderboard.', 'ok');
+    }
+
+    if (authErr || loggedIn || handle) {
+      url.searchParams.delete('auth_error');
+      url.searchParams.delete('handle');
+      url.searchParams.delete('logged_in');
+      window.history.replaceState({}, '', url.pathname + url.search);
+    }
+  }
+
+  private showAuthNotice(text: string, kind: 'ok' | 'warn'): void {
+    this.authNoticeEl.textContent = text;
+    this.authNoticeEl.classList.remove('hidden', 'notice-ok', 'notice-warn');
+    this.authNoticeEl.classList.add(kind === 'ok' ? 'notice-ok' : 'notice-warn');
+  }
+
+  private async initOnlineState(): Promise<void> {
+    const [me, lb] = await Promise.all([fetchMe(), fetchGlobalLeaderboard()]);
+
+    if (lb) {
+      this.globalEntries = lb.entries;
+    }
+
+    if (me) {
+      this.currentUser = me.user;
+      this.renderAuthBar(me.configStatus.testingOnly);
+
+      // If the user just logged in after qualifying for the leaderboard, auto-submit their stashed run!
+      if (this.currentUser) {
+        const pending = consumePendingRun();
+        if (pending) {
+          const submitted = await submitGlobalScore(pending);
+          if (submitted?.ok) {
+            this.globalEntries = submitted.entries;
+            this.showAuthNotice(
+              `🏆 Locked in @${this.currentUser.handle} at #${submitted.rank} on the Global Leaderboard (${pending.score.toLocaleString()} PTS)!`,
+              'ok'
+            );
+          }
+        }
+
+        // Auto-populate their real X moots if twitterapi.io is configured!
+        this.mootFetchInput.value = `@${this.currentUser.handle}`;
+        if (me.configStatus.twitterApiReady) {
+          void this.loadMootsForHandle(this.currentUser.handle);
+        }
+      }
+    }
+
+    this.renderLeaderboard();
+  }
+
+  private renderAuthBar(testingOnly = true): void {
+    if (this.currentUser) {
+      this.xLoginBtn.classList.add('hidden');
+      this.xUserChipEl.classList.remove('hidden');
+      this.xUserHandleEl.textContent = `@${this.currentUser.handle}`;
+      if (this.currentUser.avatarUrl) {
+        this.xUserAvatarEl.src = `/api/avatar?url=${encodeURIComponent(this.currentUser.avatarUrl)}`;
+        this.xUserAvatarEl.classList.remove('hidden');
+      } else {
+        this.xUserAvatarEl.classList.add('hidden');
+      }
+    } else {
+      this.xLoginBtn.classList.remove('hidden');
+      this.xLoginBtn.textContent = testingOnly ? '𝕏 TESTER LOGIN' : '𝕏 SIGN IN';
+      this.xUserChipEl.classList.add('hidden');
+    }
+  }
+
   private bindButtons(): void {
+    this.xLoginBtn.addEventListener('click', () => {
+      window.location.href = '/api/auth/x/login';
+    });
+
+    this.xLogoutBtn.addEventListener('click', async () => {
+      await logoutX();
+      this.currentUser = null;
+      this.renderAuthBar();
+      this.showAuthNotice('Signed out of X.', 'ok');
+    });
+
+    this.mootFetchBtn.addEventListener('click', () => {
+      const target = this.mootFetchInput.value.trim() || this.currentUser?.handle || '';
+      if (!target) {
+        this.mootFetchStatusEl.textContent = 'Type an X @handle first (e.g. @WagieWeeb).';
+        return;
+      }
+      void this.loadMootsForHandle(target);
+    });
+
+    this.claimXBtn.addEventListener('click', () => {
+      if (this.lastSummary) {
+        stashPendingRun(this.lastSummary);
+      }
+      window.location.href = '/api/auth/x/login';
+    });
+
     document.getElementById('btn-start-arcade')!.addEventListener('click', () => {
       this.launch('downhill');
     });
@@ -117,7 +265,7 @@ export class HudController {
       this.reportEl.classList.add('hidden');
       this.wipeoutFlashEl.classList.add('hidden');
       this.menuEl.classList.remove('hidden');
-      this.renderLeaderboard();
+      void this.refreshLeaderboard();
     });
     document.getElementById('btn-reset')!.addEventListener('click', () => {
       this.engine.resetTruck();
@@ -166,6 +314,35 @@ export class HudController {
         copyBtn.textContent = 'COPY FAILED';
       }
     });
+  }
+
+  private async loadMootsForHandle(handle: string): Promise<void> {
+    this.mootFetchBtn.disabled = true;
+    this.mootFetchBtn.textContent = 'LOADING...';
+    this.mootFetchStatusEl.textContent = `Fetching moots for @${handle.replace(/^@+/, '')} via twitterapi.io...`;
+
+    const res = await fetchMootsFromApi(handle);
+    this.mootFetchBtn.disabled = false;
+    this.mootFetchBtn.textContent = 'LOAD MOOTS';
+
+    if (res.error || !res.data) {
+      this.mootFetchStatusEl.textContent = res.error || 'Could not fetch moots.';
+      return;
+    }
+
+    const { moots, isMutuals, source, targetHandle } = res.data;
+    if (moots.length === 0) {
+      this.mootFetchStatusEl.textContent = `No moots found for @${targetHandle}.`;
+      return;
+    }
+
+    for (const m of moots) {
+      this.fetchedMootMap.set(m.handle.toLowerCase(), m);
+    }
+
+    this.mootInput.value = moots.map((m) => m.handle).join(', ');
+    this.rosterSourcePillEl.textContent = isMutuals ? 'REAL X MOOTS' : 'REAL X FOLLOWINGS';
+    this.mootFetchStatusEl.textContent = `Loaded ${moots.length} real ${isMutuals ? 'moots' : 'followings'} + PFPs for @${targetHandle} (${source})!`;
   }
 
   private bindTouchControls(): void {
@@ -223,7 +400,6 @@ export class HudController {
       refreshStatus();
     });
 
-    // Kick off continuous Eurobeat radio on the very first tap/click/key on the page!
     const unlockRadio = () => {
       this.engine.music.ensurePlaying(1.0);
     };
@@ -231,10 +407,18 @@ export class HudController {
     window.addEventListener('keydown', unlockRadio, { once: true });
   }
 
+  private buildRosterFromInput(): MootProfile[] {
+    const parsed = parseHandlesToMoots(this.mootInput.value);
+    return parsed.map((m) => {
+      const enriched = this.fetchedMootMap.get(m.handle.toLowerCase());
+      return enriched ? { ...m, displayName: enriched.displayName, avatarUrl: enriched.avatarUrl } : m;
+    });
+  }
+
   public launch(mode: GameMode): void {
     this.lastMode = mode;
     this.reportOpen = false;
-    const roster = parseHandlesToMoots(this.mootInput.value);
+    const roster = this.buildRosterFromInput();
     this.menuEl.classList.add('hidden');
     this.reportEl.classList.add('hidden');
     this.wipeoutFlashEl.classList.add('hidden');
@@ -337,7 +521,7 @@ export class HudController {
   public onRunComplete(summary: RunSummary): void {
     this.lastSummary = summary;
     this.reportOpen = true;
-    this.saveScore(summary);
+    this.saveLocalScore(summary);
 
     this.hudEl.classList.add('hidden');
     this.wipeoutFlashEl.classList.add('hidden');
@@ -395,6 +579,47 @@ export class HudController {
         ? `${checkpointsHit} checkpoint${checkpointsHit === 1 ? '' : 's'} cleared`
         : 'No checkpoints cleared yet';
     this.bdClearPtsEl.textContent = `+${bd.clearBonus.toLocaleString()}`;
+
+    void this.evaluateLeaderboardForRun(summary);
+  }
+
+  private async evaluateLeaderboardForRun(summary: RunSummary): Promise<void> {
+    this.lbCtaBoxEl.classList.add('hidden');
+    this.claimXBtn.classList.add('hidden');
+    if (summary.score <= 0) return;
+
+    if (this.currentUser) {
+      const submitted = await submitGlobalScore(summary);
+      if (submitted?.ok) {
+        this.globalEntries = submitted.entries;
+        this.lbCtaBoxEl.classList.remove('hidden');
+        this.lbCtaTextEl.textContent = submitted.isNewBest
+          ? `🏆 NEW PERSONAL BEST! @${this.currentUser.handle} is ranked #${submitted.rank} on the Global Leaderboard!`
+          : `✓ Score recorded for @${this.currentUser.handle} (Global Rank #${submitted.rank})`;
+      }
+      return;
+    }
+
+    // Refresh latest global leaderboard so we know if this guest run qualifies for Top 20!
+    const lb = await fetchGlobalLeaderboard();
+    if (!lb) return;
+    this.globalEntries = lb.entries;
+
+    const qualifies = lb.entries.length < 20 || summary.score > lb.cutoffScore;
+    if (qualifies) {
+      const projectedRank = lb.entries.filter((e) => e.score > summary.score).length + 1;
+      this.lbCtaBoxEl.classList.remove('hidden');
+      this.claimXBtn.classList.remove('hidden');
+      this.lbCtaTextEl.textContent = `🏆 YOU MADE THE GLOBAL LEADERBOARD (#${projectedRank})! Sign in with X to lock in your score & profile pic!`;
+    }
+  }
+
+  private async refreshLeaderboard(): Promise<void> {
+    const lb = await fetchGlobalLeaderboard();
+    if (lb) {
+      this.globalEntries = lb.entries;
+    }
+    this.renderLeaderboard();
   }
 
   private drawMinimap(snap: TelemetrySnapshot): void {
@@ -414,7 +639,6 @@ export class HudController {
     const toX = (x: number) => x * scale + offsetX;
     const toY = (z: number) => z * scale + offsetZ;
 
-    // Open-ended downhill track path
     const samples = this.engine.track.samples;
     ctx.beginPath();
     for (let i = 0; i < samples.length; i += 2) {
@@ -426,14 +650,12 @@ export class HudController {
     ctx.lineWidth = 4;
     ctx.stroke();
 
-    // Finish portal dot
     const end = samples[samples.length - 1].center;
     ctx.fillStyle = '#ff2a85';
     ctx.beginPath();
     ctx.arc(toX(end.x), toY(end.z), 4.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Active moots (gold = cliff cluster!)
     for (const m of this.engine.moots.getActiveMootPositions()) {
       ctx.fillStyle = m.color;
       ctx.beginPath();
@@ -441,7 +663,6 @@ export class HudController {
       ctx.fill();
     }
 
-    // Truck-kun arrow
     const px = toX(snap.truckX);
     const py = toY(snap.truckZ);
     ctx.save();
@@ -491,9 +712,9 @@ export class HudController {
     );
   }
 
-  private saveScore(summary: RunSummary): void {
+  private saveLocalScore(summary: RunSummary): void {
     if (summary.score <= 0) return;
-    const list = this.loadLeaderboard();
+    const list = this.loadLocalLeaderboard();
     list.push({
       score: summary.score,
       isekaiCount: summary.isekaiCount,
@@ -506,23 +727,53 @@ export class HudController {
     localStorage.setItem(LEADERBOARD_KEY, JSON.stringify(list.slice(0, 5)));
   }
 
-  private loadLeaderboard(): LeaderboardEntry[] {
+  private loadLocalLeaderboard(): LocalLeaderboardEntry[] {
     try {
       const raw = localStorage.getItem(LEADERBOARD_KEY);
-      return raw ? (JSON.parse(raw) as LeaderboardEntry[]) : [];
+      return raw ? (JSON.parse(raw) as LocalLeaderboardEntry[]) : [];
     } catch {
       return [];
     }
   }
 
   private renderLeaderboard(): void {
-    const list = this.loadLeaderboard();
+    this.menuLbList.innerHTML = '';
+
+    if (this.globalEntries !== null) {
+      this.menuLbWrap.classList.remove('hidden');
+      this.menuLbTitle.textContent = '🏆 GLOBAL MT. TIMELINE LEADERBOARD';
+      if (this.globalEntries.length === 0) {
+        const li = document.createElement('li');
+        li.className = 'lb-empty';
+        li.textContent = 'No global runs yet — be #1 by signing in with X after a run!';
+        this.menuLbList.appendChild(li);
+        return;
+      }
+
+      for (const item of this.globalEntries.slice(0, 10)) {
+        const li = document.createElement('li');
+        li.className = 'lb-row-global';
+        const avatarHtml = item.x_avatar_url
+          ? `<img class="lb-avatar" src="/api/avatar?url=${encodeURIComponent(item.x_avatar_url)}" alt="" />`
+          : '';
+        const stageTag =
+          item.outcome === 'cleared' ? '🏆 CLEAR' : `ST${item.stage_number}/4`;
+        li.innerHTML =
+          `<div class="lb-user">${avatarHtml}<span class="lb-handle">@${escapeHtml(item.x_handle)}</span><span class="lb-grade">${escapeHtml(item.grade)}</span></div>` +
+          `<div class="lb-right"><strong>${item.score.toLocaleString()} PTS</strong><span>${stageTag} • ${item.isekai_count} moots</span></div>`;
+        this.menuLbList.appendChild(li);
+      }
+      return;
+    }
+
+    // Fallback to local storage when running pure offline Vite dev
+    const list = this.loadLocalLeaderboard();
     if (list.length === 0) {
       this.menuLbWrap.classList.add('hidden');
       return;
     }
     this.menuLbWrap.classList.remove('hidden');
-    this.menuLbList.innerHTML = '';
+    this.menuLbTitle.textContent = 'LOCAL MT. TIMELINE LEADERBOARD';
     for (const item of list) {
       const li = document.createElement('li');
       const stageTag = item.cleared ? '🏆 ALL CLEAR' : `${item.stageLabel} (${item.stageNumber}/4)`;
@@ -530,4 +781,12 @@ export class HudController {
       this.menuLbList.appendChild(li);
     }
   }
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
 }

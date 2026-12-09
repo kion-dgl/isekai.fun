@@ -136,7 +136,20 @@
       <!-- Start Menu Overlay -->
       <div id="menu-overlay" class="overlay">
         <div class="menu-card">
-          <div class="eyebrow">MT. TIMELINE DOWNHILL → SHIBUYA CROSSING</div>
+          <div class="menu-topbar">
+            <div class="eyebrow">MT. TIMELINE DOWNHILL → SHIBUYA CROSSING</div>
+            <div class="x-account-bar">
+              <button id="btn-x-login" type="button" class="x-login-pill">𝕏 SIGN IN</button>
+              <div id="x-user-chip" class="x-user-chip hidden">
+                <img id="x-user-avatar" class="x-avatar" alt="" />
+                <span id="x-user-handle">@user</span>
+                <button id="btn-x-logout" type="button" class="mini-btn">LOGOUT</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="auth-notice" class="auth-notice hidden"></div>
+
           <h1 class="game-title">
             <span class="title-main">TRUCK-KUN</span>
             <span class="title-sub">ISEKAI STAGE</span>
@@ -161,8 +174,12 @@
             </div>
 
             <div class="menu-section">
-              <h3>MOOT ROSTER <span class="pill">CUSTOM / PLACEHOLDER</span></h3>
-              <p class="small-note">Comma-separated @handles to place along Mt. Timeline:</p>
+              <h3>MOOT ROSTER <span id="roster-source-pill" class="pill">CUSTOM / TWITTERAPI.IO</span></h3>
+              <div class="moot-fetch-row">
+                <input id="moot-fetch-handle" type="text" placeholder="@WagieWeeb (pull real moots)" spellcheck="false" />
+                <button id="btn-fetch-moots" type="button" class="upload-btn">LOAD MOOTS</button>
+              </div>
+              <div id="moot-fetch-status" class="small-note">Enter an X handle to load real moots &amp; PFPs, or edit handles below:</div>
               <textarea id="moot-input" rows="3" spellcheck="false">@kingstanky, @truckerchan, @runa, @maxskates, @stepperkun, @tofu_drifter, @anime_dev, @eurobeat_enjoyer</textarea>
               <div class="roster-meta">
                 <span>Tip: Gold rings ★ sit right on open cliff edges for x2.5 points!</span>
@@ -183,8 +200,8 @@
             </div>
           </div>
 
-          <div id="menu-leaderboard" class="mini-leaderboard hidden">
-            <h4>LOCAL MT. TIMELINE LEADERBOARD</h4>
+          <div id="menu-leaderboard" class="mini-leaderboard">
+            <h4 id="menu-leaderboard-title">🏆 GLOBAL MT. TIMELINE LEADERBOARD</h4>
             <ol id="menu-leaderboard-list"></ol>
           </div>
         </div>
@@ -262,6 +279,12 @@
               <div class="bd-total-label">TOTAL SCORE</div>
               <div id="rep-score" class="bd-total-val">0</div>
             </div>
+          </div>
+
+          <!-- Leaderboard Rank Status / Push-to-Login with X CTA -->
+          <div id="lb-cta-box" class="lb-cta-box hidden">
+            <div id="lb-cta-text" class="lb-cta-text"></div>
+            <button id="btn-claim-x" type="button" class="x-btn hidden">𝕏 SIGN IN TO CLAIM SPOT</button>
           </div>
 
           <div class="report-actions">

@@ -130,6 +130,13 @@ export class MootManager {
     canvas.height = 256;
     const ctx = canvas.getContext('2d')!;
 
+    const drawBorder = () => {
+      ctx.strokeStyle = isCliffEdge ? '#ffd13b' : '#ffffff';
+      ctx.lineWidth = 16;
+      ctx.strokeRect(8, 8, 240, 240);
+    };
+
+    // Draw instant placeholder chibi face first
     ctx.fillStyle = profile.accentColor;
     ctx.fillRect(0, 0, 256, 256);
 
@@ -151,7 +158,6 @@ export class MootManager {
     ctx.arc(173, 103, 5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Wide-eyed anime panic face!
     ctx.strokeStyle = '#111521';
     ctx.lineWidth = 8;
     ctx.beginPath();
@@ -162,13 +168,24 @@ export class MootManager {
     ctx.font = '900 44px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(profile.displayName.slice(0, 2).toUpperCase(), 128, 60);
-
-    ctx.strokeStyle = isCliffEdge ? '#ffd13b' : '#ffffff';
-    ctx.lineWidth = 16;
-    ctx.strokeRect(8, 8, 240, 240);
+    drawBorder();
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
+
+    // If a real X PFP avatar URL is available (proxied via /api/avatar), paint it straight onto the 3D head!
+    if (profile.avatarUrl) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        ctx.clearRect(0, 0, 256, 256);
+        ctx.drawImage(img, 0, 0, 256, 256);
+        drawBorder();
+        tex.needsUpdate = true;
+      };
+      img.src = profile.avatarUrl;
+    }
+
     return tex;
   }
 
