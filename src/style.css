@@ -1311,10 +1311,8 @@ kbd {
 
 .guest-trust-row {
   display: flex;
-  justify-content: space-between;
+  justify-content: center;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 .trust-note {
