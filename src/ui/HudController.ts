@@ -1225,40 +1225,36 @@ export class HudController {
   }
 
   private buildShareText(summary: RunSummary): string {
-    const victims = Array.from(new Set(summary.events.map((e) => e.moot.handle))).slice(0, 2);
     const scoreStr = summary.score.toLocaleString();
     const rank = this.lastRunRank?.rank;
-    const rival = this.lastRunRank?.rivalHandle;
     const behind = this.lastRunRank?.pointsBehind;
+    const count = summary.isekaiCount;
 
     // Quote-tweet your launch announcement once ANNOUNCEMENT_TWEET_URL is set, otherwise link isekai.meme!
+    // Never auto-@mention other accounts to stay cleanly within X's ToS / anti-spam rules.
     const footerLink = this.announcementTweetUrl || 'https://isekai.meme';
-    const victimMention = victims.length > 0 ? victims.join(' ') : '';
+    const mootBit =
+      count > 0 ? `sent ${count} moot${count === 1 ? '' : 's'} to another world` : `drifted Mt. Timeline`;
 
     // 1. Crown #1 Global!
     if (rank === 1) {
-      const hitLine = victimMention
-        ? `${victimMention} got isekai'd hard on my way to #1 🚚💨`
-        : `just claimed the #1 crown on isekai.meme 🚚💨`;
-      return `👑 #1 on isekai.meme (${scoreStr} PTS) — ${hitLine}\nbet you can't take my crown\n${footerLink}`;
+      return `👑 #1 on isekai.meme (${scoreStr} PTS) — ${mootBit} 🚚💨\nbet you can't take my crown\n${footerLink}`;
     }
 
     // 2. Cleared All 4 Stages (Goddess Clear / S Rank!)
     if (summary.outcome === 'cleared') {
       const rankBit = rank && rank <= 10 ? `#${rank} global` : `${summary.grade} rank`;
-      const hitBit = victimMention ? `sorry ${victimMention}, you live in another world now 🚚💨` : `survived every open cliff 🚚💨`;
-      return `✨ beat all 4 stages & met the goddess (${scoreStr} PTS • ${rankBit})\n${hitBit} bet you can't beat this\n${footerLink}`;
+      return `✨ beat all 4 stages & met the goddess (${scoreStr} PTS • ${rankBit})\n${mootBit} 🚚💨 bet you can't beat this\n${footerLink}`;
     }
 
-    // 3. New PB or Top 10 close to a rival!
-    if ((this.lastRunIsPB || (rank && rank <= 10)) && rival && behind) {
-      const hitBit = victimMention ? `${victimMention} got sent into orbit` : `hit ${scoreStr} PTS`;
-      return `🔥 ${hitBit} — only ${behind.toLocaleString()} PTS behind @${rival} on isekai.meme 🚚💨\nbet you can't beat my run\n${footerLink}`;
+    // 3. New PB or Top 10 close to next rank!
+    if ((this.lastRunIsPB || (rank && rank <= 10)) && rank && rank > 1 && behind) {
+      return `🔥 ${scoreStr} PTS — only ${behind.toLocaleString()} PTS away from #${rank - 1} on isekai.meme 🚚💨\nbet you can't beat my run\n${footerLink}`;
     }
 
-    // 4. Funny Rage-Bait Fail (sweet, short, friend-bait!)
-    if (victimMention) {
-      return `${victimMention} got isekai'd hard before I flew off ${summary.stageLabel.toLowerCase()} 🚚💥 (${scoreStr} PTS)\nbet you can't clear final stage\n${footerLink}`;
+    // 4. Funny Rage-Bait Fail (sweet, short, no @mentions!)
+    if (count > 0) {
+      return `${mootBit} before flying off ${summary.stageLabel.toLowerCase()} 🚚💥 (${scoreStr} PTS)\nbet you can't clear final stage\n${footerLink}`;
     }
 
     return `flew off a cliff on ${summary.stageLabel.toLowerCase()} (${scoreStr} PTS) 🚚💥\nbet you can't beat this\n${footerLink}`;

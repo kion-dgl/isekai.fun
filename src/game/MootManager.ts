@@ -85,13 +85,15 @@ export class MootManager {
    * finish loading right after they clicked START RUN!
    */
   public hotSwapAhead(profiles: MootProfile[], currentTrackIndex: number): void {
-    if (profiles.length === 0) return;
-    this.roster = profiles;
+    const filtered = profiles.filter((p) => !isDevCameoHandle(p.handle));
+    const pool = filtered.length > 0 ? filtered : profiles;
+    if (pool.length === 0) return;
+    this.roster = pool;
     let seed = 0;
     for (let i = 0; i < this.moots.length; i++) {
       const m = this.moots[i];
       if (m.state !== 'active' || m.isDevCameo || m.trackIndex <= currentTrackIndex + 10) continue;
-      const profile = profiles[seed % profiles.length];
+      const profile = pool[seed % pool.length];
       seed++;
       this.group.remove(m.root);
       const replacement = this.createMootEntity(
@@ -138,13 +140,13 @@ export class MootManager {
       this.group.add(entity.root);
     };
 
-    // 1. Safe/mid-lane warm-up & rhythmic touge targets (guarantee @WagieWeeb cameo for EVERYONE early on!)
+    // 1. Safe/mid-lane warm-up & rhythmic touge targets (@WagieWeeb cameo exclusively at the start of Stage 2!)
     const safeIndices = [24, 42, 62, 128, 152, 206, 238, 294, 326, 360, 378];
-    const safeOffsets = [0, -0.4, 1.8, -1.3, 1.6, 0.4, -1.8, 1.7, -1.0, 1.9, 0];
+    const safeOffsets = [0, -1.2, 1.8, -1.3, 1.6, 0.4, -1.8, 1.7, -1.0, 1.9, 0];
     const weaveAmp = stageNum >= 2 ? 1.8 : 1.1;
     safeIndices.forEach((idx, i) => {
-      if (i === 1) {
-        // Prime center-ish spot so every player sees @WagieWeeb waving right in the road!
+      if (stageNum === 2 && i === 0) {
+        // Right at the start of Stage 2 so players get the surprise dev cameo once per run!
         spawn(idx, -0.35, false, 0.45, devProfile);
       } else {
         spawn(idx, safeOffsets[i % safeOffsets.length], false, weaveAmp);
