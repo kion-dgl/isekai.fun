@@ -156,7 +156,7 @@ export class DriftPhysics {
     const speedFactor = THREE.MathUtils.clamp(absSpeed / 13, 0, 1);
     const wantsDrift =
       absSpeed > 12 &&
-      (input.drift || (Math.abs(input.steer) > 0.72 && absSpeed > 25 && Math.abs(prevQuery.sample.curvature) > 0.006));
+      (input.drift || (Math.abs(input.steer) > 0.64 && absSpeed > 23 && Math.abs(prevQuery.sample.curvature) > 0.0055));
 
     if (wantsDrift && Math.abs(input.steer) > 0.08) {
       this.driftHoldCharge = Math.min(1, this.driftHoldCharge + dt * 5.2);

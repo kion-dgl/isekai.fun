@@ -1,10 +1,13 @@
 /**
- * Continuous Eurobeat Radio BGM player:
+ * Continuous Eurobeat Radio BGM player (Desktop + Mobile iOS/Android hardened):
  * - Plays bundled Suno OST tracks continuously across retries, menus, and stages
  *   so lyrics & choruses always kick in instead of resetting on quick wipeouts!
- * - Auto-advances to the next track when a song finishes and loops the playlist.
- * - Supports custom user-uploaded MP3/WAV override (persisted in IndexedDB).
- * - Still applies dynamic drift hype + cliff wipeout tape-stop (and recovers smoothly on retry!).
+ * - Reuses a SINGLE HTMLAudioElement so iOS Safari never blocks track-to-track
+ *   transitions in `onended` outside a user gesture.
+ * - Avoids iOS AVPlayer `playbackRate` silence/stutter bugs (never drops < 0.5
+ *   and keeps steady 1.0x on iOS).
+ * - Automatically resumes on touch/pointer/visibility recovery if mobile OS
+ *   temporarily interrupts audio.
  */
 
 const DB_NAME = 'truckkun_music_db_v1';
@@ -34,52 +37,64 @@ const BUNDLED_PLAYLIST: PlaylistTrack[] = [
   { url: '/audio/track10.mp3', title: 'Timeline Abyss' },
 ];
 
+function detectIOS(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /iP(hone|ad|od)/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+function configureMobileAudioSession(): void {
+  try {
+    const nav = navigator as Navigator & { audioSession?: { type: string } };
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback';
+    }
+  } catch {
+    // Not supported on this browser
+  }
+}
+
 export class MusicPlayer {
   private audioEl: HTMLAudioElement | null = null;
   private customUrl: string | null = null;
   private customName: string | null = null;
-  private playlist: PlaylistTrack[] = [];
+  // Populate bundled playlist synchronously so instant mobile taps never race network HEAD checks!
+  private playlist: PlaylistTrack[] = [...BUNDLED_PLAYLIST];
   private playlistIndex = 0;
   private activeUrl: string | null = null;
-  private isPlaying = false;
+  private wantPlaying = false;
+  private lastAppliedRate = 1.0;
+  private rateUpdateCooldown = 0;
+  private consecutiveErrors = 0;
   private onTrackChangeCb: (() => void) | null = null;
+  private readonly isIOS = detectIOS();
 
   public enabled = true;
   public volume = 0.56;
 
   public async init(onTrackChange?: () => void): Promise<void> {
     this.onTrackChangeCb = onTrackChange ?? null;
+    this.onTrackChangeCb?.();
 
-    // 1. Discover bundled Suno tracks in /audio/
-    const found: PlaylistTrack[] = [];
-    for (const track of BUNDLED_PLAYLIST) {
-      if (await this.checkAudioExists(track.url)) {
-        found.push(track);
-      }
-    }
-    this.playlist = found;
-
-    // 2. Restore optional custom uploaded track from IndexedDB
+    // Restore optional custom uploaded track from IndexedDB
     try {
       const saved = await this.loadFromDb();
       if (saved) {
         this.setCustomBlob(saved.blob, saved.name);
+        this.onTrackChangeCb?.();
       }
     } catch {
       // Ignore IndexedDB errors
     }
 
-    this.onTrackChangeCb?.();
-  }
-
-  private async checkAudioExists(url: string): Promise<boolean> {
-    try {
-      const res = await fetch(url, { method: 'HEAD' });
-      const ct = res.headers.get('content-type') || '';
-      return res.ok && (ct.startsWith('audio/') || ct.includes('octet-stream'));
-    } catch {
-      return false;
-    }
+    // Recover automatically if mobile browser backgrounds & returns to foreground
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        this.resumeIfNeeded();
+      }
+    });
   }
 
   public async uploadFile(file: File): Promise<string> {
@@ -89,7 +104,7 @@ export class MusicPlayer {
     } catch {
       // Non-fatal
     }
-    if (this.isPlaying && this.enabled) {
+    if (this.wantPlaying && this.enabled) {
       this.ensurePlaying();
     }
     this.onTrackChangeCb?.();
@@ -103,12 +118,10 @@ export class MusicPlayer {
     }
     this.customName = null;
     this.activeUrl = null;
-    if (this.audioEl) {
-      this.audioEl.pause();
-      this.audioEl = null;
-    }
-    if (this.isPlaying && this.enabled && this.playlist.length > 0) {
+    if (this.wantPlaying && this.enabled && this.playlist.length > 0) {
       this.ensurePlaying();
+    } else if (this.audioEl) {
+      this.audioEl.pause();
     }
     try {
       await this.deleteFromDb();
@@ -136,35 +149,72 @@ export class MusicPlayer {
     return this.playlist[this.playlistIndex % this.playlist.length].url;
   }
 
-  private bindAudioElement(url: string): HTMLAudioElement {
-    if (this.audioEl) {
-      this.audioEl.onended = null;
-      this.audioEl.pause();
-    }
+  /**
+   * Lazily creates ONE persistent HTMLAudioElement and reuses it across all
+   * tracks so mobile Safari keeps the audio unlock intact across `onended`.
+   */
+  private getOrCreateElement(): HTMLAudioElement {
+    if (this.audioEl) return this.audioEl;
 
-    const el = new Audio(url);
+    configureMobileAudioSession();
+    const el = new Audio();
     el.preload = 'auto';
+    el.setAttribute('playsinline', '');
+    el.setAttribute('webkit-playsinline', '');
     el.volume = this.volume;
     el.playbackRate = 1.0;
-    // Loop only if custom single file or 1-track playlist; otherwise advance smoothly to next track!
-    el.loop = this.customUrl !== null || this.playlist.length <= 1;
-    (el as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = false;
+    if (!this.isIOS) {
+      (el as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = false;
+    }
 
-    el.onended = () => {
-      if (!this.enabled || this.customUrl !== null || this.playlist.length <= 1) return;
+    el.addEventListener('playing', () => {
+      this.consecutiveErrors = 0;
+    });
+
+    el.addEventListener('ended', () => {
+      if (!this.enabled || !this.wantPlaying) return;
+      if (this.customUrl !== null || this.playlist.length <= 1) {
+        el.currentTime = 0;
+        void el.play().catch(() => {});
+        return;
+      }
       this.playlistIndex = (this.playlistIndex + 1) % this.playlist.length;
       const nextUrl = this.getCurrentUrl();
       if (nextUrl) {
-        const nextEl = this.bindAudioElement(nextUrl);
-        this.isPlaying = true;
-        void nextEl.play().catch(() => {});
+        this.loadIntoElement(el, nextUrl, 1.0);
+        void el.play().catch(() => {});
         this.onTrackChangeCb?.();
       }
-    };
+    });
+
+    el.addEventListener('error', () => {
+      if (!this.enabled || !this.wantPlaying || this.customUrl !== null || this.playlist.length <= 1) {
+        return;
+      }
+      this.consecutiveErrors += 1;
+      if (this.consecutiveErrors > this.playlist.length) return;
+      this.playlistIndex = (this.playlistIndex + 1) % this.playlist.length;
+      const nextUrl = this.getCurrentUrl();
+      if (nextUrl) {
+        this.loadIntoElement(el, nextUrl, 1.0);
+        void el.play().catch(() => {});
+        this.onTrackChangeCb?.();
+      }
+    });
 
     this.audioEl = el;
-    this.activeUrl = url;
     return el;
+  }
+
+  private loadIntoElement(el: HTMLAudioElement, url: string, baseRate: number): void {
+    el.loop = this.customUrl !== null || this.playlist.length <= 1;
+    el.src = url;
+    el.load();
+    el.volume = this.volume;
+    const safeRate = this.isIOS ? 1.0 : Math.max(0.55, Math.min(1.2, baseRate));
+    el.playbackRate = safeRate;
+    this.lastAppliedRate = safeRate;
+    this.activeUrl = url;
   }
 
   /**
@@ -176,19 +226,41 @@ export class MusicPlayer {
     const url = this.getCurrentUrl();
     if (!url) return;
 
-    if (!this.audioEl || this.activeUrl !== url) {
-      const el = this.bindAudioElement(url);
-      el.playbackRate = baseRate;
-      this.isPlaying = true;
+    configureMobileAudioSession();
+    this.wantPlaying = true;
+    const el = this.getOrCreateElement();
+
+    if (this.activeUrl !== url) {
+      this.loadIntoElement(el, url, baseRate);
       void el.play().catch(() => {});
       this.onTrackChangeCb?.();
       return;
     }
 
-    this.audioEl.playbackRate = baseRate;
-    this.audioEl.volume = this.volume;
+    const safeRate = this.isIOS ? 1.0 : Math.max(0.55, Math.min(1.2, baseRate));
+    if (Math.abs(safeRate - this.lastAppliedRate) >= 0.01) {
+      el.playbackRate = safeRate;
+      this.lastAppliedRate = safeRate;
+    }
+    el.volume = this.volume;
+
+    if (el.paused) {
+      void el.play().catch(() => {});
+    }
+  }
+
+  /**
+   * Safe gesture-driven recovery: if iOS/Android paused or blocked playback
+   * earlier, immediately resume on the next touch or keypress!
+   */
+  public resumeIfNeeded(): void {
+    if (!this.enabled || !this.wantPlaying) return;
+    if (!this.audioEl || !this.activeUrl) {
+      this.ensurePlaying(1.0);
+      return;
+    }
     if (this.audioEl.paused) {
-      this.isPlaying = true;
+      configureMobileAudioSession();
       void this.audioEl.play().catch(() => {});
     }
   }
@@ -201,9 +273,10 @@ export class MusicPlayer {
     this.playlistIndex = (this.playlistIndex + 1) % this.playlist.length;
     const nextUrl = this.getCurrentUrl();
     if (!nextUrl) return;
-    const el = this.bindAudioElement(nextUrl);
+    const el = this.getOrCreateElement();
+    this.loadIntoElement(el, nextUrl, 1.0);
     if (this.enabled) {
-      this.isPlaying = true;
+      this.wantPlaying = true;
       void el.play().catch(() => {});
     }
     this.onTrackChangeCb?.();
@@ -215,15 +288,18 @@ export class MusicPlayer {
    */
   public settleToNormal(): void {
     if (!this.audioEl || !this.enabled) return;
-    this.audioEl.playbackRate = 1.0;
+    if (!this.isIOS) {
+      this.audioEl.playbackRate = 1.0;
+      this.lastAppliedRate = 1.0;
+    }
     this.audioEl.volume = this.volume * 0.85;
   }
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
+      this.wantPlaying = false;
       this.audioEl?.pause();
-      this.isPlaying = false;
     } else {
       this.ensurePlaying(1.0);
     }
@@ -236,22 +312,35 @@ export class MusicPlayer {
     isFalling: boolean,
     stageBaseRate = 1.0
   ): void {
-    if (!this.audioEl || !this.isPlaying || !this.enabled) return;
+    if (!this.audioEl || !this.wantPlaying || !this.enabled) return;
+
+    // On iOS Safari, mutating playbackRate per frame or below 0.5 causes AVPlayer to mute/drop audio!
+    if (this.isIOS) return;
 
     this.audioEl.volume = this.volume;
     let targetRate = stageBaseRate;
     if (isFalling) {
-      targetRate = 0.35;
+      // Stay >= 0.55 so mobile Chrome/WebKit never silences low playback rates
+      targetRate = 0.55;
     } else if (isGutterHook) {
       targetRate = stageBaseRate + 0.05;
     } else if (isDrifting) {
       targetRate = stageBaseRate + 0.025;
     }
 
-    const rateLerp = isFalling ? dt * 3.8 : dt * 5.0;
-    const nextRate =
-      this.audioEl.playbackRate + (targetRate - this.audioEl.playbackRate) * Math.min(1, rateLerp);
-    this.audioEl.playbackRate = Math.max(0.3, Math.min(1.22, nextRate));
+    this.rateUpdateCooldown -= dt;
+    if (this.rateUpdateCooldown > 0) return;
+    this.rateUpdateCooldown = 0.08; // ~12Hz max rate update to keep media pipelines happy
+
+    const rateLerp = isFalling ? 0.35 : 0.25;
+    const nextRate = Math.max(
+      0.55,
+      Math.min(1.2, this.lastAppliedRate + (targetRate - this.lastAppliedRate) * rateLerp)
+    );
+    if (Math.abs(nextRate - this.lastAppliedRate) >= 0.015) {
+      this.audioEl.playbackRate = nextRate;
+      this.lastAppliedRate = nextRate;
+    }
   }
 
   public getCurrentTrackTitle(): string {

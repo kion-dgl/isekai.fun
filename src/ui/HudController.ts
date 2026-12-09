@@ -31,7 +31,9 @@ export class HudController {
   private readonly hudEl = document.getElementById('hud')!;
   private readonly menuEl = document.getElementById('menu-overlay')!;
   private readonly reportEl = document.getElementById('report-overlay')!;
-  private readonly touchEl = document.getElementById('touch-controls')!;
+  private readonly touchPadEl = document.getElementById('touch-pad')!;
+  private readonly touchReticleEl = document.getElementById('touch-reticle')!;
+  private readonly touchReticleLabelEl = document.getElementById('touch-reticle-label')!;
   private readonly wipeoutFlashEl = document.getElementById('wipeout-flash')!;
   private readonly stageBannerEl = document.getElementById('stage-banner')!;
   private readonly stageBannerTitleEl = document.getElementById('stage-banner-title')!;
@@ -551,31 +553,113 @@ export class HudController {
   private bindTouchControls(): void {
     const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     if (isTouch) {
-      this.touchEl.classList.remove('hidden');
+      this.touchPadEl.classList.remove('hidden');
     }
 
-    const wire = (id: string, key: 'left' | 'right' | 'gas' | 'drift') => {
-      const btn = document.getElementById(id)!;
-      const down = (e: Event) => {
-        e.preventDefault();
-        this.engine.setTouchControl(key, true);
-        btn.classList.add('pressed');
-      };
-      const up = (e: Event) => {
-        e.preventDefault();
-        this.engine.setTouchControl(key, false);
-        btn.classList.remove('pressed');
-      };
-      btn.addEventListener('pointerdown', down);
-      btn.addEventListener('pointerup', up);
-      btn.addEventListener('pointercancel', up);
-      btn.addEventListener('pointerleave', up);
+    const activeTouches = new Map<number, { x: number; y: number }>();
+
+    const applyTouches = () => {
+      if (activeTouches.size === 0 || !this.engine.isRunning()) {
+        this.engine.clearTouchInput();
+        this.touchPadEl.classList.remove('is-active', 'is-braking');
+        this.touchReticleEl.classList.add('hidden');
+        this.touchReticleEl.classList.remove('braking', 'steer-left', 'steer-right');
+        return;
+      }
+
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      const brakeLineY = h * 0.75;
+      const halfW = w * 0.5;
+      const deadzone = 0.09; // ~9% deadzone around screen center so straight driving is effortless
+      const fullLockSpan = 0.52; // full lock reached comfortably before screen bezel
+
+      let anyBrake = false;
+      let anyGas = false;
+      let bestSteer = 0;
+      let primary: { x: number; y: number } | null = null;
+
+      for (const pt of activeTouches.values()) {
+        primary = pt;
+        if (pt.y >= brakeLineY) {
+          anyBrake = true;
+        } else {
+          anyGas = true;
+        }
+
+        const normX = (pt.x - halfW) / halfW; // -1..+1
+        const absNorm = Math.abs(normX);
+        const mag = absNorm <= deadzone ? 0 : Math.min(1, (absNorm - deadzone) / fullLockSpan);
+        const s = Math.sign(normX) * mag;
+        if (Math.abs(s) >= Math.abs(bestSteer)) {
+          bestSteer = s;
+        }
+      }
+
+      const brake = anyBrake ? 1 : 0;
+      const gas = anyBrake ? 0 : anyGas ? 1 : 0;
+      // Braking while steering in the bottom 25% smoothly kicks out a hairpin drift!
+      const drift = brake > 0 && Math.abs(bestSteer) > 0.28;
+
+      this.engine.setTouchInput(gas, brake, bestSteer, drift);
+      this.touchPadEl.classList.add('is-active');
+      this.touchPadEl.classList.toggle('is-braking', brake > 0);
+
+      if (primary) {
+        this.touchReticleEl.classList.remove('hidden');
+        this.touchReticleEl.style.left = `${primary.x}px`;
+        this.touchReticleEl.style.top = `${primary.y}px`;
+        this.touchReticleEl.classList.toggle('braking', brake > 0);
+        this.touchReticleEl.classList.toggle('steer-left', bestSteer < -0.15);
+        this.touchReticleEl.classList.toggle('steer-right', bestSteer > 0.15);
+        this.touchReticleLabelEl.textContent = brake > 0 ? (drift ? 'DRIFT' : 'BRAKE') : 'GAS';
+      }
     };
 
-    wire('touch-left-btn', 'left');
-    wire('touch-right-btn', 'right');
-    wire('touch-gas-btn', 'gas');
-    wire('touch-drift-btn', 'drift');
+    const onTouchStart = (e: TouchEvent) => {
+      // Never hijack taps on HUD action buttons
+      if ((e.target as HTMLElement | null)?.closest('button, a, input, textarea')) return;
+      if (!this.engine.isRunning()) return;
+      e.preventDefault();
+      this.touchPadEl.classList.remove('hidden');
+      this.engine.resumeAudioOnGesture();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        activeTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+      }
+      applyTouches();
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (activeTouches.size === 0) return;
+      e.preventDefault();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (activeTouches.has(t.identifier)) {
+          activeTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+        }
+      }
+      applyTouches();
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (activeTouches.size === 0) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        activeTouches.delete(e.changedTouches[i].identifier);
+      }
+      applyTouches();
+    };
+
+    this.touchPadEl.addEventListener('touchstart', onTouchStart, { passive: false });
+    this.touchPadEl.addEventListener('touchmove', onTouchMove, { passive: false });
+    this.touchPadEl.addEventListener('touchend', onTouchEnd, { passive: false });
+    this.touchPadEl.addEventListener('touchcancel', onTouchEnd, { passive: false });
+
+    // Also clear stuck touches if the tab blurs or run ends
+    window.addEventListener('blur', () => {
+      activeTouches.clear();
+      applyTouches();
+    });
   }
 
   private bindMusicUpload(): void {
@@ -588,11 +672,21 @@ export class HudController {
 
     void this.engine.music.init(() => refreshStatus());
 
-    const unlockRadio = () => {
-      this.engine.music.ensurePlaying(1.0);
+    // Persistent mobile-safe audio wake/recovery: first gesture starts radio,
+    // subsequent gestures recover cleanly if iOS/Android interrupted playback.
+    let radioStarted = false;
+    const onUserGesture = () => {
+      if (!radioStarted) {
+        radioStarted = true;
+        this.engine.audio.unlock();
+        this.engine.music.ensurePlaying(1.0);
+      } else {
+        this.engine.resumeAudioOnGesture();
+      }
     };
-    window.addEventListener('pointerdown', unlockRadio, { once: true });
-    window.addEventListener('keydown', unlockRadio, { once: true });
+    window.addEventListener('touchstart', onUserGesture, { passive: true });
+    window.addEventListener('pointerdown', onUserGesture, { passive: true });
+    window.addEventListener('keydown', onUserGesture);
   }
 
   public launch(mode: GameMode): void {
@@ -604,6 +698,8 @@ export class HudController {
     this.stageBannerEl.classList.add('hidden');
     this.hudEl.classList.remove('hidden');
     this.toastEl.classList.add('hidden');
+    this.touchPadEl.classList.remove('is-active', 'is-braking');
+    this.touchReticleEl.classList.add('hidden');
     this.engine.startRun(mode, this.activeRoster);
   }
 
@@ -710,6 +806,8 @@ export class HudController {
     this.renderPbHighlight(summary);
 
     this.hudEl.classList.add('hidden');
+    this.touchPadEl.classList.remove('is-active', 'is-braking');
+    this.touchReticleEl.classList.add('hidden');
     this.wipeoutFlashEl.classList.add('hidden');
     this.stageBannerEl.classList.add('hidden');
     this.reportEl.classList.remove('hidden');

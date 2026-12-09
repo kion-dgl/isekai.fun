@@ -127,15 +127,18 @@
           </div>
         </div>
 
-        <!-- Mobile Touch Controls -->
-        <div id="touch-controls" class="touch-controls hidden">
-          <div class="touch-left">
-            <button id="touch-left-btn" class="touch-btn">◀</button>
-            <button id="touch-right-btn" class="touch-btn">▶</button>
+        <!-- Full-Screen Mobile Touch Driving Surface (Top 75% Gas, Bottom 25% Brake/Drift, Left/Right Steer) -->
+        <div id="touch-pad" class="touch-pad hidden" aria-hidden="true">
+          <div class="touch-zone-gas">
+            <span class="touch-zone-hint">▲ HOLD TO DRIVE • SLIDE ◀ ▶ TO STEER</span>
           </div>
-          <div class="touch-right">
-            <button id="touch-drift-btn" class="touch-btn touch-drift">DRIFT</button>
-            <button id="touch-gas-btn" class="touch-btn touch-gas">GAS</button>
+          <div class="touch-zone-brake">
+            <span class="touch-zone-hint brake-hint">▼ HOLD BELOW LINE TO BRAKE / DRIFT</span>
+          </div>
+          <div id="touch-reticle" class="touch-reticle hidden">
+            <span class="reticle-arrow arrow-left">◀</span>
+            <span id="touch-reticle-label" class="reticle-label">GAS</span>
+            <span class="reticle-arrow arrow-right">▶</span>
           </div>
         </div>
       </div>

@@ -52,7 +52,7 @@ export class GameEngine {
   private readonly speedlinesCtx: CanvasRenderingContext2D;
 
   private keys = new Set<string>();
-  private touchState = { left: false, right: false, gas: false, drift: false };
+  private touchState = { gas: 0, brake: 0, steer: 0, drift: false };
 
   private running = false;
   private mode: GameMode = 'downhill';
@@ -190,8 +190,23 @@ export class GameEngine {
     });
   }
 
-  public setTouchControl(control: 'left' | 'right' | 'gas' | 'drift', pressed: boolean): void {
-    this.touchState[control] = pressed;
+  public setTouchInput(gas: number, brake: number, steer: number, drift: boolean): void {
+    this.touchState.gas = gas;
+    this.touchState.brake = brake;
+    this.touchState.steer = THREE.MathUtils.clamp(steer, -1, 1);
+    this.touchState.drift = drift;
+  }
+
+  public clearTouchInput(): void {
+    this.touchState.gas = 0;
+    this.touchState.brake = 0;
+    this.touchState.steer = 0;
+    this.touchState.drift = false;
+  }
+
+  public resumeAudioOnGesture(): void {
+    this.audio.resumeIfNeeded();
+    this.music.resumeIfNeeded();
   }
 
   public cycleCamera(): void {
@@ -301,6 +316,7 @@ export class GameEngine {
 
   public stopToMenu(): void {
     this.running = false;
+    this.clearTouchInput();
     this.audio.updateContinuous(false, 0, 0, 0, false);
     // Keep Eurobeat looping on the menu at normal speed instead of stopping!
     this.music.settleToNormal();
@@ -318,11 +334,12 @@ export class GameEngine {
   }
 
   private sampleInput(): ControlInput {
-    let throttle = this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchState.gas ? 1 : 0;
-    let brake = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0;
-    let steer = 0;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchState.left) steer -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchState.right) steer += 1;
+    let throttle = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : this.touchState.gas;
+    let brake = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : this.touchState.brake;
+    let steer = this.touchState.steer;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steer -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steer += 1;
+    steer = THREE.MathUtils.clamp(steer, -1, 1);
     let drift =
       this.keys.has('Space') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchState.drift;
     const horn = this.keys.has('KeyH');
@@ -747,6 +764,7 @@ export class GameEngine {
 
   private finishRun(outcome: RunOutcome): void {
     this.running = false;
+    this.clearTouchInput();
     this.audio.updateContinuous(false, 0, 0, 0, false);
     // Recover from cliff tape-stop and let the Eurobeat track keep playing!
     this.music.settleToNormal();

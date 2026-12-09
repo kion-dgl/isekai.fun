@@ -9,29 +9,39 @@ export class AudioEngine {
   private screechGain: GainNode | null = null;
   private screechFilter: BiquadFilterNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
-  private wilhelmEl: HTMLAudioElement | null = null;
+  private wilhelmBuffer: AudioBuffer | null = null;
+  private wilhelmChecked = false;
 
   public muted = false;
 
   constructor() {
-    // Optional drop-in hook: if public/audio/wilhelm.mp3 exists, use it for the 5% roll!
-    void fetch('/audio/wilhelm.mp3', { method: 'HEAD' })
-      .then((res) => {
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && (ct.startsWith('audio/') || ct.includes('octet-stream'))) {
-          const el = new Audio('/audio/wilhelm.mp3');
-          el.preload = 'auto';
-          el.volume = 0.72;
-          this.wilhelmEl = el;
-        }
-      })
-      .catch(() => {});
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        this.resumeIfNeeded();
+      }
+    });
+  }
+
+  public resumeIfNeeded(): void {
+    if (!this.ctx || this.muted) return;
+    if (this.ctx.state !== 'running') {
+      void this.ctx.resume().catch(() => {});
+    }
   }
 
   public unlock(): void {
+    try {
+      const nav = navigator as Navigator & { audioSession?: { type: string } };
+      if (nav.audioSession && nav.audioSession.type !== 'playback') {
+        nav.audioSession.type = 'playback';
+      }
+    } catch {
+      // ignore unsupported browsers
+    }
+
     if (this.ctx) {
-      if (this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+      if (this.ctx.state !== 'running') {
+        void this.ctx.resume().catch(() => {});
       }
       return;
     }
@@ -40,6 +50,24 @@ export class AudioEngine {
     if (!AudioCtx) return;
 
     this.ctx = new AudioCtx();
+    if (this.ctx.state !== 'running') {
+      void this.ctx.resume().catch(() => {});
+    }
+
+    // Optional drop-in hook: decode public/audio/wilhelm.mp3 into Web Audio (never spawns a 2nd <audio> tag that interrupts iOS BGM!)
+    if (!this.wilhelmChecked) {
+      this.wilhelmChecked = true;
+      void fetch('/audio/wilhelm.mp3')
+        .then(async (res) => {
+          const ct = res.headers.get('content-type') || '';
+          if (!res.ok || (!ct.startsWith('audio/') && !ct.includes('octet-stream'))) return;
+          const buf = await res.arrayBuffer();
+          if (this.ctx) {
+            this.wilhelmBuffer = await this.ctx.decodeAudioData(buf);
+          }
+        })
+        .catch(() => {});
+    }
 
     // Kei-truck buzzy 3-cylinder engine hum
     const engOsc = this.ctx.createOscillator();
@@ -226,10 +254,14 @@ export class AudioEngine {
     if (!this.ctx) return isWilhelm;
 
     if (isWilhelm) {
-      if (this.wilhelmEl) {
-        const clone = this.wilhelmEl.cloneNode(true) as HTMLAudioElement;
-        clone.volume = 0.78;
-        void clone.play().catch(() => {});
+      if (this.wilhelmBuffer && this.ctx) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.wilhelmBuffer;
+        const g = this.ctx.createGain();
+        g.gain.value = 0.78;
+        src.connect(g);
+        g.connect(this.ctx.destination);
+        src.start();
         return true;
       }
       this.synthWilhelmScream();
