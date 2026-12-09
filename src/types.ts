@@ -1,6 +1,22 @@
 export type GameMode = 'downhill' | 'free';
 
+export type VehicleSkin = 'truck' | 'cybertruck';
+
 export type RunOutcome = 'cleared' | 'cliff_fall' | 'timeout';
+
+export interface RunInputLog {
+  ticks: number;
+  events: Array<[number, number]>; // RLE [tickIndex, packedInputBits]
+}
+
+export interface CliffFallMarker {
+  stageNumber: number;
+  trackIndex: number;
+  x: number;
+  y: number;
+  z: number;
+  handle: string;
+}
 
 export type SectorName = string;
 
@@ -105,5 +121,8 @@ export interface RunSummary {
   timeElapsedSec: number;
   timeRemainingSec: number;
   events: IsekaiEvent[];
+  inputLog?: RunInputLog;
+  runToken?: string;
+  fallSpot?: Omit<CliffFallMarker, 'handle'>;
   dateIso: string;
 }

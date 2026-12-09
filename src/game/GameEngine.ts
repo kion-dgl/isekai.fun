@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  CliffFallMarker,
   ControlInput,
   GameMode,
   IsekaiEvent,
@@ -8,10 +9,12 @@ import {
   RunSummary,
   StageConfig,
   TelemetrySnapshot,
+  VehicleSkin,
 } from '../types';
 import { generateIsekaiTitle } from '../data/mockMoots';
 import { getStageConfig, MAX_STAGES } from '../data/stages';
 import { AudioEngine } from './AudioEngine';
+import { CliffGhosts } from './CliffGhosts';
 import { DriftPhysics } from './DriftPhysics';
 import {
   ClipRenderMode,
@@ -30,7 +33,7 @@ export interface GameCallbacks {
   onTelemetry: (snap: TelemetrySnapshot) => void;
   onIsekai: (event: IsekaiEvent) => void;
   onStageAdvance: (stage: StageConfig, timeAddedSec: number, checkpointBonus: number) => void;
-  onCliffFallStart: () => void;
+  onCliffFallStart: (fallSpot: Omit<CliffFallMarker, 'handle'>) => void;
   onRunComplete: (summary: RunSummary) => void;
   onQuickRestartRequest: () => void;
 }
@@ -45,6 +48,7 @@ export class GameEngine {
   public readonly truck: TruckKun;
   public readonly physics: DriftPhysics;
   public readonly moots: MootManager;
+  public readonly cliffGhosts: CliffGhosts;
   public readonly audio = new AudioEngine();
   public readonly music = new MusicPlayer();
 
@@ -74,6 +78,11 @@ export class GameEngine {
   private topSpeedKmh = 0;
   private events: IsekaiEvent[] = [];
   private wasFalling = false;
+  private lastFallSpot: Omit<CliffFallMarker, 'handle'> | null = null;
+  private cliffFallsByStage: Record<number, CliffFallMarker[]> = { 1: [], 2: [], 3: [], 4: [] };
+  private inputTickCount = 0;
+  private inputEvents: Array<[number, number]> = [];
+  private lastPackedInput = -1;
 
   private cameraPreset: CameraPreset = 'chase';
   private camPosSmooth = new THREE.Vector3(0, 124, 12);
@@ -119,6 +128,7 @@ export class GameEngine {
     this.truck = new TruckKun(this.scene);
     this.physics = new DriftPhysics(this.track);
     this.moots = new MootManager(this.scene, this.track);
+    this.cliffGhosts = new CliffGhosts(this.scene);
 
     this.syncTruckTransform();
     this.resize();
@@ -227,6 +237,29 @@ export class GameEngine {
     return this.running;
   }
 
+  public setVehicleSkin(skin: VehicleSkin): void {
+    this.truck.setVehicleSkin(skin);
+  }
+
+  public setCliffFallsPool(stages: Record<number, CliffFallMarker[]>): void {
+    this.cliffFallsByStage = {
+      1: [...(stages[1] ?? [])],
+      2: [...(stages[2] ?? [])],
+      3: [...(stages[3] ?? [])],
+      4: [...(stages[4] ?? [])],
+    };
+    if (this.running) {
+      this.cliffGhosts.setStageMarkers(this.cliffFallsByStage[this.stageNumber] ?? []);
+    }
+  }
+
+  public addLocalCliffFall(marker: CliffFallMarker): void {
+    const arr = this.cliffFallsByStage[marker.stageNumber] ?? [];
+    arr.unshift(marker);
+    if (arr.length > 36) arr.pop();
+    this.cliffFallsByStage[marker.stageNumber] = arr;
+  }
+
   public updateRosterLive(roster: MootProfile[]): void {
     if (roster.length === 0) return;
     this.currentRoster = roster;
@@ -249,6 +282,7 @@ export class GameEngine {
     this.truck.clearTireStreaks();
     this.moots.setTrack(this.track);
     this.moots.setRoster(this.currentRoster);
+    this.cliffGhosts.setStageMarkers(this.cliffFallsByStage[stageNum] ?? []);
     this.syncTruckTransform();
 
     // Snap camera right behind Truck-kun on the new mountain summit!
@@ -280,6 +314,10 @@ export class GameEngine {
     this.events = [];
     this.screenShake = 0;
     this.wasFalling = false;
+    this.lastFallSpot = null;
+    this.inputTickCount = 0;
+    this.inputEvents = [];
+    this.lastPackedInput = -1;
     this.replayFrames = [];
     this.replayHits = [];
     this.replayClock = 0;
@@ -400,8 +438,22 @@ export class GameEngine {
     }
 
     const input = this.sampleInput();
+    // Record compact RLE input log for anti-cheat audit/replay!
+    this.inputTickCount += 1;
+    const steerQ = Math.max(-2, Math.min(2, Math.round(input.steer * 2))) + 2; // 0..4
+    const packed =
+      (input.throttle > 0.1 ? 1 : 0) |
+      (input.brake > 0.1 ? 2 : 0) |
+      (input.drift ? 4 : 0) |
+      (steerQ << 3);
+    if (packed !== this.lastPackedInput && this.inputEvents.length < 3600) {
+      this.inputEvents.push([this.inputTickCount, packed]);
+      this.lastPackedInput = packed;
+    }
+
     const st = this.physics.step(simDt, input);
     this.syncTruckTransform();
+    this.cliffGhosts.update(rawDt, this.timeElapsed);
 
     // Record lightweight 30Hz telemetry frame for cinematic MP4 highlight reel!
     this.replayClock += simDt;
@@ -439,7 +491,15 @@ export class GameEngine {
       this.wasFalling = true;
       this.screenShake = 0.55;
       this.audio.playCliffWipeout();
-      this.callbacks.onCliffFallStart();
+      this.cliffGhosts.triggerWipeoutReveal(st.position);
+      this.lastFallSpot = {
+        stageNumber: this.stageNumber,
+        trackIndex: st.trackQuery.sample.index,
+        x: Number(st.position.x.toFixed(2)),
+        y: Number(st.position.y.toFixed(2)),
+        z: Number(st.position.z.toFixed(2)),
+      };
+      this.callbacks.onCliffFallStart(this.lastFallSpot);
     }
 
     if (st.isFalling) {
@@ -835,6 +895,11 @@ export class GameEngine {
       timeElapsedSec: Number(this.timeElapsed.toFixed(1)),
       timeRemainingSec: Number(this.timeRemaining.toFixed(1)),
       events: [...this.events],
+      inputLog: {
+        ticks: this.inputTickCount,
+        events: this.inputEvents,
+      },
+      fallSpot: this.lastFallSpot ?? undefined,
       dateIso: new Date().toISOString(),
     });
   }

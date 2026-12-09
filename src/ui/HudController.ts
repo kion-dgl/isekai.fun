@@ -1,12 +1,15 @@
 import {
   consumePendingRun,
+  fetchCliffFalls,
   fetchDefaultMootsPool,
   fetchGlobalLeaderboard,
   fetchMe,
   fetchMootsFromApi,
   GlobalLeaderboardEntry,
   logoutX,
+  recordCliffFall,
   SessionUser,
+  startRunSession,
   stashPendingRun,
   submitGlobalScore,
 } from '../api/client';
@@ -14,9 +17,20 @@ import { parseHandlesToMoots } from '../data/mockMoots';
 import { GameEngine } from '../game/GameEngine';
 import { ClipRenderMode, RenderedClipResult } from '../game/HighlightRecorder';
 import { RenderedScoreCard, renderScoreCardPng } from '../game/ScoreCardRenderer';
-import { GameMode, IsekaiEvent, MootProfile, RunSummary, StageConfig, TelemetrySnapshot } from '../types';
+import {
+  CliffFallMarker,
+  GameMode,
+  IsekaiEvent,
+  MootProfile,
+  RunSummary,
+  StageConfig,
+  TelemetrySnapshot,
+  VehicleSkin,
+} from '../types';
 
 const LEADERBOARD_KEY = 'truckkun_stages_lb_v3';
+const CYBERTRUCK_UNLOCK_KEY = 'truckkun_cybertruck_unlocked_v1';
+const VEHICLE_SKIN_KEY = 'truckkun_vehicle_skin_v1';
 
 interface LocalLeaderboardEntry {
   score: number;
@@ -100,6 +114,11 @@ export class HudController {
   private readonly bdClearPtsEl = document.getElementById('bd-clear-pts')!;
 
   private readonly pbBannerEl = document.getElementById('pb-banner')!;
+  private readonly cyberUnlockBannerEl = document.getElementById('cyber-unlock-banner')!;
+  private readonly equipCyberBtn = document.getElementById('btn-equip-cyber')!;
+  private readonly vehicleStripEl = document.getElementById('vehicle-unlock-strip')!;
+  private readonly vehTruckBtn = document.getElementById('btn-veh-truck')!;
+  private readonly vehCyberBtn = document.getElementById('btn-veh-cyber')!;
   private readonly reportRankBoxEl = document.getElementById('report-rank-box')!;
   private readonly reportRankTitleEl = document.getElementById('report-rank-title')!;
   private readonly reportRankSubEl = document.getElementById('report-rank-sub')!;
@@ -107,6 +126,11 @@ export class HudController {
   private readonly lbCtaBoxEl = document.getElementById('lb-cta-box')!;
   private readonly lbCtaTextEl = document.getElementById('lb-cta-text')!;
   private readonly claimXBtn = document.getElementById('btn-claim-x')!;
+  private readonly guestClaimCardEl = document.getElementById('guest-claim-card')!;
+  private readonly guestClaimHeadlineEl = document.getElementById('guest-claim-headline')!;
+  private readonly guestScoreCardImgEl = document.getElementById('guest-score-card-img') as HTMLImageElement;
+  private readonly guestClaimXBtn = document.getElementById('btn-guest-claim-x')!;
+  private readonly guestDlCardLink = document.getElementById('btn-guest-dl-card') as HTMLAnchorElement;
   private readonly tweetDraftBoxEl = document.getElementById('tweet-draft-box')!;
   private readonly twAvatarEl = document.getElementById('tw-avatar') as HTMLImageElement;
   private readonly twAvatarFallbackEl = document.getElementById('tw-avatar-fallback')!;
@@ -136,6 +160,9 @@ export class HudController {
   private announcementTweetUrl: string | null = null;
   private isEditingTweet = false;
   private userEditedTweet = false;
+  private activeRunTokenPromise: Promise<string | null> | null = null;
+  private cybertruckUnlocked = false;
+  private selectedVehicle: VehicleSkin = 'truck';
 
   private readonly musicStatusEl = document.getElementById('music-status')!;
 
@@ -160,6 +187,7 @@ export class HudController {
   );
 
   constructor(private readonly engine: GameEngine) {
+    this.restoreVehicleUnlock();
     this.bindButtons();
     this.bindTouchControls();
     this.bindMusicUpload();
@@ -213,11 +241,21 @@ export class HudController {
   }
 
   private async initOnlineState(): Promise<void> {
-    const [me, lb, defaultPool] = await Promise.all([
+    const [me, lb, defaultPool, cliffFalls] = await Promise.all([
       fetchMe(),
       fetchGlobalLeaderboard(),
       fetchDefaultMootsPool(),
+      fetchCliffFalls(),
     ]);
+
+    if (cliffFalls?.stages) {
+      const mapped: Record<number, CliffFallMarker[]> = { 1: [], 2: [], 3: [], 4: [] };
+      for (const s of [1, 2, 3, 4]) {
+        const list = cliffFalls.stages[String(s)] ?? [];
+        mapped[s] = list.map((item) => ({ ...item, stageNumber: s }));
+      }
+      this.engine.setCliffFallsPool(mapped);
+    }
 
     if (lb) {
       this.globalEntries = lb.entries;
@@ -236,6 +274,9 @@ export class HudController {
     if (me) {
       this.currentUser = me.user;
       this.announcementTweetUrl = me.configStatus.announcementTweetUrl ?? null;
+      if (me.cybertruckUnlocked) {
+        this.unlockCybertruck();
+      }
       this.renderAuthBar(me.configStatus.testingOnly);
 
       if (this.currentUser) {
@@ -246,6 +287,9 @@ export class HudController {
             this.globalEntries = submitted.entries;
             this.globalTotalPlayers = submitted.totalPlayers;
             this.globalMyEntry = submitted.myEntry;
+            if (submitted.cybertruckUnlocked) {
+              this.unlockCybertruck();
+            }
             this.showAuthNotice(
               `🏆 Locked in @${this.currentUser.handle} at #${submitted.rank} of ${submitted.totalPlayers} on the Global Leaderboard (${pending.score.toLocaleString()} PTS)!`,
               'ok'
@@ -261,6 +305,48 @@ export class HudController {
     }
 
     this.renderLeaderboard();
+  }
+
+  private restoreVehicleUnlock(): void {
+    try {
+      this.cybertruckUnlocked = localStorage.getItem(CYBERTRUCK_UNLOCK_KEY) === '1';
+      const savedSkin = localStorage.getItem(VEHICLE_SKIN_KEY);
+      if (this.cybertruckUnlocked && savedSkin === 'cybertruck') {
+        this.selectedVehicle = 'cybertruck';
+        this.engine.setVehicleSkin('cybertruck');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    this.renderVehicleStrip();
+  }
+
+  private unlockCybertruck(): void {
+    this.cybertruckUnlocked = true;
+    try {
+      localStorage.setItem(CYBERTRUCK_UNLOCK_KEY, '1');
+    } catch {
+      // ignore
+    }
+    this.renderVehicleStrip();
+  }
+
+  private selectVehicle(skin: VehicleSkin): void {
+    if (skin === 'cybertruck' && !this.cybertruckUnlocked) return;
+    this.selectedVehicle = skin;
+    this.engine.setVehicleSkin(skin);
+    try {
+      localStorage.setItem(VEHICLE_SKIN_KEY, skin);
+    } catch {
+      // ignore
+    }
+    this.renderVehicleStrip();
+  }
+
+  private renderVehicleStrip(): void {
+    this.vehicleStripEl.classList.toggle('hidden', !this.cybertruckUnlocked);
+    this.vehTruckBtn.classList.toggle('active', this.selectedVehicle === 'truck');
+    this.vehCyberBtn.classList.toggle('active', this.selectedVehicle === 'cybertruck');
   }
 
   private async loadPersonalMoots(handle: string): Promise<void> {
@@ -303,11 +389,21 @@ export class HudController {
       this.showAuthNotice('Signed out of X.', 'ok');
     });
 
-    this.claimXBtn.addEventListener('click', () => {
+    const triggerClaimXLogin = () => {
       if (this.lastSummary) {
         stashPendingRun(this.lastSummary);
       }
       window.location.href = '/api/auth/x/login';
+    };
+
+    this.claimXBtn.addEventListener('click', triggerClaimXLogin);
+    this.guestClaimXBtn.addEventListener('click', triggerClaimXLogin);
+
+    this.vehTruckBtn.addEventListener('click', () => this.selectVehicle('truck'));
+    this.vehCyberBtn.addEventListener('click', () => this.selectVehicle('cybertruck'));
+    this.equipCyberBtn.addEventListener('click', () => {
+      this.selectVehicle('cybertruck');
+      this.equipCyberBtn.textContent = 'EQUIPPED ✓';
     });
 
     document.getElementById('btn-start-arcade')!.addEventListener('click', () => {
@@ -521,6 +617,11 @@ export class HudController {
       });
       this.lastScoreCard = card;
       this.scoreCardImgEl.src = card.url;
+      this.guestScoreCardImgEl.src = card.url;
+      this.guestScoreCardImgEl.classList.remove('hidden');
+      this.guestDlCardLink.href = card.url;
+      this.guestDlCardLink.download = `isekai-meme-${summary.outcome}-${summary.score}.png`;
+      this.guestDlCardLink.classList.remove('hidden');
       if (this.activeMediaTab === 'card') {
         this.scoreCardImgEl.classList.remove('hidden');
         this.downloadMediaLink.href = card.url;
@@ -749,6 +850,8 @@ export class HudController {
     this.toastEl.classList.add('hidden');
     this.touchPadEl.classList.remove('is-active', 'is-braking');
     this.touchReticleEl.classList.add('hidden');
+    // Request a fresh server-signed run token for anti-cheat wall-clock verification
+    this.activeRunTokenPromise = startRunSession();
     this.engine.startRun(mode, this.activeRoster);
   }
 
@@ -766,8 +869,11 @@ export class HudController {
     this.stageBannerTimer = 2.1;
   }
 
-  public onCliffFallStart(): void {
+  public onCliffFallStart(fallSpot: Omit<CliffFallMarker, 'handle'>): void {
     this.wipeoutFlashEl.classList.remove('hidden');
+    const handle = this.currentUser ? `@${this.currentUser.handle}` : 'you';
+    this.engine.addLocalCliffFall({ ...fallSpot, handle });
+    void recordCliffFall(fallSpot);
   }
 
   public onTelemetry(snap: TelemetrySnapshot): void {
@@ -866,6 +972,25 @@ export class HudController {
     this.reportEl.classList.remove('hidden');
 
     const isClear = summary.outcome === 'cleared';
+    const wasAlreadyUnlocked = this.cybertruckUnlocked;
+    if (isClear) {
+      this.unlockCybertruck();
+    }
+    this.cyberUnlockBannerEl.classList.toggle('hidden', !isClear);
+    if (isClear) {
+      this.equipCyberBtn.textContent =
+        this.selectedVehicle === 'cybertruck'
+          ? 'EQUIPPED ✓'
+          : wasAlreadyUnlocked
+            ? 'SWITCH TO ⚡'
+            : 'EQUIP ⚡';
+    }
+
+    // Focused 2-stage flow: Guests see Login-First Claim Card; Signed-in players see X Post Preview!
+    const isLoggedIn = Boolean(this.currentUser);
+    this.guestClaimCardEl.classList.toggle('hidden', isLoggedIn);
+    this.tweetDraftBoxEl.classList.toggle('hidden', !isLoggedIn);
+
     this.goddessBackdropEl.classList.toggle('hidden', !isClear);
     this.reportEl.classList.toggle('overlay-clear', isClear);
     this.reportCardEl.classList.toggle('report-clear', isClear);
@@ -956,12 +1081,21 @@ export class HudController {
     this.lastRunRank = null;
     if (summary.score <= 0) return;
 
+    // Attach server-issued run token before submitting or stashing for post-login claim
+    if (this.activeRunTokenPromise) {
+      const tok = await this.activeRunTokenPromise;
+      if (tok) summary.runToken = tok;
+    }
+
     if (this.currentUser) {
       const submitted = await submitGlobalScore(summary);
       if (submitted?.ok) {
         this.globalEntries = submitted.entries;
         this.globalTotalPlayers = submitted.totalPlayers;
         this.globalMyEntry = submitted.myEntry;
+        if (submitted.cybertruckUnlocked) {
+          this.unlockCybertruck();
+        }
         this.lastRunRank = {
           rank: submitted.rank,
           totalPlayers: submitted.totalPlayers,
@@ -1048,11 +1182,10 @@ export class HudController {
     const guestWindow = this.sliceFiveAroundRank(combined, projectedRank);
     this.renderReportRankWindow(guestWindow, projectedRank, projectedTotal, true);
 
+    // Update the focused right-column Guest Claim Card (no duplicate CTA clutter on left!)
     const tierTag = this.getRankTierTag(projectedRank);
-    this.lbCtaBoxEl.classList.remove('hidden');
-    this.claimXBtn.classList.remove('hidden');
-    this.claimXBtn.textContent = `𝕏 SIGN IN & CLAIM ${tierTag}`;
-    this.lbCtaTextEl.textContent = `${tierTag} OF ${projectedTotal}! Sign in with X to lock your rank, crown & add your moots to the road!`;
+    this.guestClaimHeadlineEl.textContent = `You'd rank ${tierTag} of ${projectedTotal} (${summary.score.toLocaleString()} PTS)!`;
+    this.guestClaimXBtn.textContent = `𝕏 SIGN IN & CLAIM ${tierTag}`;
     this.setTweetText(this.buildShareText(summary));
     void this.refreshScoreCardImage(summary);
   }

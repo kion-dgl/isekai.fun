@@ -1,4 +1,4 @@
-import { MootProfile, RunSummary } from '../types';
+import { CliffFallMarker, MootProfile, RunSummary } from '../types';
 
 export interface SessionUser {
   id: string;
@@ -9,6 +9,7 @@ export interface SessionUser {
 
 export interface MeResponse {
   user: SessionUser | null;
+  cybertruckUnlocked?: boolean;
   configStatus: {
     xOauthReady: boolean;
     twitterApiReady: boolean;
@@ -57,7 +58,12 @@ export interface SubmitScoreResponse extends LeaderboardResponse {
   ok: boolean;
   rank: number;
   isNewBest: boolean;
+  cybertruckUnlocked?: boolean;
   nextRival: NextRivalInfo | null;
+}
+
+export interface CliffFallsResponse {
+  stages: Record<string, Array<Omit<CliffFallMarker, 'stageNumber'>>>;
 }
 
 export interface FetchMootsResponse {
@@ -104,6 +110,40 @@ export async function fetchGlobalLeaderboard(): Promise<LeaderboardResponse | nu
   }
 }
 
+export async function startRunSession(): Promise<string | null> {
+  try {
+    const res = await fetch('/api/run/start', { method: 'POST', credentials: 'same-origin' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { runToken?: string };
+    return data.runToken ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchCliffFalls(): Promise<CliffFallsResponse | null> {
+  try {
+    const res = await fetch('/api/falls', { credentials: 'same-origin' });
+    if (!res.ok) return null;
+    return (await res.json()) as CliffFallsResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function recordCliffFall(spot: Omit<CliffFallMarker, 'handle'>): Promise<void> {
+  try {
+    await fetch('/api/falls', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(spot),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
 export async function submitGlobalScore(summary: RunSummary): Promise<SubmitScoreResponse | null> {
   try {
     const hitHandles = summary.events.map((e) => e.moot.handle);
@@ -121,6 +161,8 @@ export async function submitGlobalScore(summary: RunSummary): Promise<SubmitScor
         topSpeedKmh: summary.topSpeedKmh,
         driftSeconds: summary.driftSeconds,
         timeElapsedSec: summary.timeElapsedSec,
+        runToken: summary.runToken,
+        inputLog: summary.inputLog,
         hitHandles,
       }),
     });

@@ -96,8 +96,18 @@ async function handleApi(
   if (path === '/api/me' && method === 'GET') {
     const user = await readSession(request, env);
     const allowed = parseAllowedHandles(env);
+    let cybertruckUnlocked = false;
+    if (user) {
+      const clearedRow = await env.DB.prepare(
+        "SELECT 1 AS ok FROM leaderboard WHERE x_user_id = ? AND outcome = 'cleared' LIMIT 1"
+      )
+        .bind(user.id)
+        .first<{ ok: number }>();
+      cybertruckUnlocked = Boolean(clearedRow?.ok);
+    }
     return json({
       user,
+      cybertruckUnlocked,
       configStatus: {
         xOauthReady: Boolean(env.X_CLIENT_ID),
         twitterApiReady: Boolean(env.TWITTERAPI_IO_KEY),
@@ -106,6 +116,18 @@ async function handleApi(
         announcementTweetUrl: (env.ANNOUNCEMENT_TWEET_URL || '').trim() || null,
       },
     });
+  }
+
+  if (path === '/api/run/start' && method === 'POST') {
+    return handleRunStart(request, env);
+  }
+
+  if (path === '/api/falls' && method === 'GET') {
+    return handleGetCliffFalls(env);
+  }
+
+  if (path === '/api/falls' && method === 'POST') {
+    return handleRecordCliffFall(request, env);
   }
 
   if (path === '/api/auth/x/login' && method === 'GET') {
@@ -440,6 +462,153 @@ async function buildLeaderboardPayload(db: D1Database, currentUserId: string | n
   };
 }
 
+// ============================================================================
+// Anti-Cheat Run Tokens, Theoretical Score Ceiling & Mario Maker Cliff Falls
+// ============================================================================
+
+async function handleRunStart(request: Request, env: Env): Promise<Response> {
+  const user = await readSession(request, env);
+  const nonce = randomBase64Url(20);
+  const now = Date.now();
+
+  // Opportunistically prune stale run nonces older than 2 hours
+  await env.DB.prepare('DELETE FROM run_nonces WHERE started_at < ?')
+    .bind(now - 2 * 60 * 60 * 1000)
+    .run();
+
+  await env.DB.prepare(
+    'INSERT INTO run_nonces (nonce, x_user_id, started_at, used_at) VALUES (?, ?, ?, NULL)'
+  )
+    .bind(nonce, user?.id ?? null, now)
+    .run();
+
+  return json({ runToken: nonce, startedAt: now });
+}
+
+interface CliffFallRow {
+  stage_number: number;
+  track_index: number;
+  x: number;
+  y: number;
+  z: number;
+  x_handle: string;
+}
+
+async function handleGetCliffFalls(env: Env): Promise<Response> {
+  const { results } = await env.DB.prepare(
+    `SELECT stage_number, track_index, x, y, z, x_handle
+     FROM cliff_falls
+     ORDER BY created_at DESC
+     LIMIT 160`
+  ).all<CliffFallRow>();
+
+  const byStage: Record<string, Array<{ trackIndex: number; x: number; y: number; z: number; handle: string }>> = {
+    '1': [],
+    '2': [],
+    '3': [],
+    '4': [],
+  };
+
+  for (const r of results) {
+    const key = String(r.stage_number);
+    if (byStage[key] && byStage[key].length < 36) {
+      byStage[key].push({
+        trackIndex: r.track_index,
+        x: r.x,
+        y: r.y,
+        z: r.z,
+        handle: r.x_handle,
+      });
+    }
+  }
+
+  return json({ stages: byStage });
+}
+
+async function handleRecordCliffFall(request: Request, env: Env): Promise<Response> {
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return json({ error: 'Invalid JSON' }, 400);
+  }
+
+  const stageNumber = Math.round(Number(body.stageNumber));
+  const trackIndex = Math.round(Number(body.trackIndex));
+  const x = Number(body.x);
+  const y = Number(body.y);
+  const z = Number(body.z);
+
+  if (
+    stageNumber < 1 ||
+    stageNumber > 4 ||
+    !Number.isFinite(trackIndex) ||
+    trackIndex < 0 ||
+    trackIndex > 1000 ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(z) ||
+    Math.abs(x) > 3000 ||
+    Math.abs(y) > 2000 ||
+    Math.abs(z) > 3000
+  ) {
+    return json({ error: 'Invalid cliff coordinates' }, 400);
+  }
+
+  const user = await readSession(request, env);
+  const handle = user ? `@${user.handle}` : 'guest';
+  const now = Date.now();
+
+  await env.DB.prepare(
+    `INSERT INTO cliff_falls (stage_number, track_index, x, y, z, x_handle, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      stageNumber,
+      trackIndex,
+      Number(x.toFixed(2)),
+      Number(y.toFixed(2)),
+      Number(z.toFixed(2)),
+      handle,
+      now
+    )
+    .run();
+
+  // Keep only the latest 250 falls per stage so D1 stays compact
+  await env.DB.prepare(
+    `DELETE FROM cliff_falls
+     WHERE stage_number = ?
+       AND id NOT IN (
+         SELECT id FROM cliff_falls WHERE stage_number = ? ORDER BY created_at DESC LIMIT 250
+       )`
+  )
+    .bind(stageNumber, stageNumber)
+    .run();
+
+  return json({ ok: true });
+}
+
+/**
+ * Computes a generous theoretical physics upper bound for a run's score
+ * so god-tier legitimate 4-stage full-combo runs (~80M–200M) always pass
+ * while impossible spoofed payloads (e.g. Stage 1 99M or 5 moots 50M) are rejected.
+ */
+function computeTheoreticalMaxScore(
+  stageNumber: number,
+  isekaiCount: number,
+  driftSeconds: number
+): number {
+  const stageMults = [1.0, 1.5, 2.0, 3.0];
+  const stageWeightMax = [3.8, 5.8, 8.2, 12.2][Math.min(3, Math.max(0, stageNumber - 1))];
+  const topStageMult = stageMults[Math.min(3, Math.max(0, stageNumber - 1))];
+
+  const comboSum = (isekaiCount * (isekaiCount + 1)) / 2;
+  const maxMootPts = comboSum * 2250 * stageWeightMax;
+  const maxDriftPts = Math.max(4, driftSeconds) * 2100 * topStageMult * Math.max(1, isekaiCount);
+  const fixedBonuses = 65_000; // top speed + time bonus + 4 stage checkpoints + clear bonus
+  return Math.round((maxMootPts + maxDriftPts + fixedBonuses) * 1.4);
+}
+
 async function handleLeaderboardSubmit(request: Request, env: Env): Promise<Response> {
   const user = await readSession(request, env);
   if (!user) {
@@ -462,17 +631,113 @@ async function handleLeaderboardSubmit(request: Request, env: Env): Promise<Resp
   const outcome = String(body.outcome || '');
   const grade = String(body.grade || '');
   const stageLabel = String(body.stageLabel || 'FIRST STAGE').slice(0, 32);
+  const runToken = typeof body.runToken === 'string' ? body.runToken.trim() : '';
 
   if (
     !Number.isFinite(score) ||
     score <= 0 ||
-    score > 2_000_000_000 ||
+    score > 500_000_000 ||
     stageNumber < 1 ||
     stageNumber > 4 ||
+    !Number.isFinite(isekaiCount) ||
+    isekaiCount < 0 ||
+    !Number.isFinite(topSpeedKmh) ||
+    topSpeedKmh < 0 ||
+    topSpeedKmh > 250 ||
+    !Number.isFinite(driftSeconds) ||
+    driftSeconds < 0 ||
+    !Number.isFinite(timeElapsedSec) ||
+    timeElapsedSec < 1.5 ||
+    timeElapsedSec > 600 ||
     !['cleared', 'cliff_fall', 'timeout'].includes(outcome) ||
     !['S+', 'S', 'A', 'B', 'C', 'D'].includes(grade)
   ) {
     return json({ error: 'Invalid run telemetry' }, 400);
+  }
+
+  // Only 4-stage clears can carry S / S+ grade
+  if ((grade === 'S' || grade === 'S+') && outcome !== 'cleared') {
+    return json({ error: 'Invalid grade for outcome' }, 400);
+  }
+
+  // Max physically spawned moots reachable up to stageNumber (+ buffer)
+  const maxReachableMoots = [46, 94, 142, 190][stageNumber - 1];
+  if (isekaiCount > maxReachableMoots) {
+    return json({ error: 'Impossible moot count for stage' }, 400);
+  }
+
+  // Drift seconds cannot exceed actual run duration
+  if (driftSeconds > timeElapsedSec + 3.0) {
+    return json({ error: 'Impossible drift duration' }, 400);
+  }
+
+  // Minimum physical run duration to reach a stage / clear Final Stage
+  const minElapsedForStage =
+    outcome === 'cleared' ? 52 : stageNumber === 4 ? 38 : stageNumber === 3 ? 24 : stageNumber === 2 ? 12 : 1.5;
+  if (timeElapsedSec < minElapsedForStage) {
+    return json({ error: 'Run completed faster than physically possible' }, 400);
+  }
+
+  // Theoretical perfect-run score ceiling sanity check
+  const maxPossibleScore = computeTheoreticalMaxScore(stageNumber, isekaiCount, driftSeconds);
+  if (score > maxPossibleScore) {
+    return json({ error: 'Score exceeds theoretical run ceiling' }, 400);
+  }
+
+  // Per-user submission cooldown (prevents rapid automated score spam)
+  const recentSubmit = await env.DB.prepare(
+    `SELECT (strftime('%s', 'now') - strftime('%s', created_at)) AS age_sec
+     FROM leaderboard
+     WHERE x_user_id = ?
+     ORDER BY id DESC
+     LIMIT 1`
+  )
+    .bind(user.id)
+    .first<{ age_sec: number | null }>();
+  if (recentSubmit?.age_sec != null && recentSubmit.age_sec < 6) {
+    return json({ error: 'Submitting too fast — finish a real run first!' }, 429);
+  }
+
+  // Verify single-use server-issued run token & real wall-clock duration
+  const now = Date.now();
+  if (!runToken) {
+    return json({ error: 'Missing run session token' }, 400);
+  }
+  const nonceRow = await env.DB.prepare(
+    'SELECT nonce, x_user_id, started_at, used_at FROM run_nonces WHERE nonce = ?'
+  )
+    .bind(runToken)
+    .first<{ nonce: string; x_user_id: string | null; started_at: number; used_at: number | null }>();
+
+  if (!nonceRow || nonceRow.used_at !== null) {
+    return json({ error: 'Invalid or already-used run token' }, 400);
+  }
+  if (nonceRow.x_user_id && nonceRow.x_user_id !== user.id) {
+    return json({ error: 'Run token belongs to another driver' }, 403);
+  }
+  const wallSec = (now - nonceRow.started_at) / 1000;
+  if (wallSec < Math.max(1.5, timeElapsedSec * 0.72 - 3.5)) {
+    return json({ error: 'Wall-clock run duration mismatch' }, 400);
+  }
+  await env.DB.prepare('UPDATE run_nonces SET used_at = ? WHERE nonce = ?')
+    .bind(now, runToken)
+    .run();
+
+  // Validate compact RLE input log (for replay/audit sanity check)
+  let inputLogJson = '[]';
+  let inputTickCount = 0;
+  if (body.inputLog && typeof body.inputLog === 'object') {
+    const logObj = body.inputLog as { ticks?: unknown; events?: unknown };
+    const ticks = Math.round(Number(logObj.ticks ?? 0));
+    const events = Array.isArray(logObj.events) ? logObj.events : [];
+    const serialized = JSON.stringify({ ticks, events });
+    if (ticks < 15 || events.length < 1 || serialized.length > 65_000) {
+      return json({ error: 'Invalid run input log' }, 400);
+    }
+    inputTickCount = ticks;
+    inputLogJson = serialized;
+  } else {
+    return json({ error: 'Missing run input log' }, 400);
   }
 
   const prevBest = await env.DB.prepare(
@@ -481,7 +746,7 @@ async function handleLeaderboardSubmit(request: Request, env: Env): Promise<Resp
     .bind(user.id)
     .first<{ best: number | null }>();
 
-  await env.DB.prepare(
+  const insertRes = await env.DB.prepare(
     `INSERT INTO leaderboard
       (x_user_id, x_handle, x_display_name, x_avatar_url, score, grade, outcome,
        stage_number, stage_label, isekai_count, top_speed_kmh, drift_seconds, time_elapsed_sec)
@@ -498,11 +763,21 @@ async function handleLeaderboardSubmit(request: Request, env: Env): Promise<Resp
       stageNumber,
       stageLabel,
       Math.max(0, isekaiCount),
-      Math.max(0, Math.min(350, topSpeedKmh)),
+      Math.max(0, Math.min(250, topSpeedKmh)),
       Math.max(0, driftSeconds),
       Math.max(0, timeElapsedSec)
     )
     .run();
+
+  const insertedId = Number(insertRes.meta?.last_row_id ?? 0);
+  if (insertedId > 0) {
+    await env.DB.prepare(
+      `INSERT INTO run_replays (leaderboard_id, x_user_id, score, stage_number, duration_sec, tick_count, input_log_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(insertedId, user.id, score, stageNumber, timeElapsedSec, inputTickCount, inputLogJson)
+      .run();
+  }
 
   // Optional: increment times_isekaid counters on moots_pool for moots hit during this run!
   if (Array.isArray(body.hitHandles) && body.hitHandles.length > 0) {
@@ -522,6 +797,17 @@ async function handleLeaderboardSubmit(request: Request, env: Env): Promise<Resp
   const payload = await buildLeaderboardPayload(env.DB, user.id);
   const rank = payload.myEntry?.rank ?? 1;
   const totalPlayers = payload.totalPlayers;
+
+  // Check Cybertruck Easter egg unlock (clearing Final Stage unlocks it permanently!)
+  const clearedRow =
+    outcome === 'cleared'
+      ? { ok: 1 }
+      : await env.DB.prepare(
+          "SELECT 1 AS ok FROM leaderboard WHERE x_user_id = ? AND outcome = 'cleared' LIMIT 1"
+        )
+          .bind(user.id)
+          .first<{ ok: number }>();
+  const cybertruckUnlocked = Boolean(clearedRow?.ok);
 
   // Find the exact rival 1 rank above the player (checking both top-100 and aroundMe!)
   const rivalRow =
@@ -544,6 +830,7 @@ async function handleLeaderboardSubmit(request: Request, env: Env): Promise<Resp
     rank,
     totalPlayers,
     isNewBest,
+    cybertruckUnlocked,
     nextRival,
     ...payload,
   });

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { VehicleSkin } from '../types';
 
 interface Particle {
   mesh: THREE.Mesh;
@@ -47,6 +48,7 @@ export class TruckKun {
   private sirenTime = 0;
   private smokeAccum = 0;
   private sparkAccum = 0;
+  private currentSkin: VehicleSkin = 'truck';
 
   constructor(scene: THREE.Scene) {
     this.brakeLightMat = new THREE.MeshBasicMaterial({ color: 0xaa1122 });
@@ -62,10 +64,26 @@ export class TruckKun {
     this.root.add(this.bodyTiltGroup);
     this.bodyTiltGroup.add(this.modelContainer);
     this.buildPlaceholderKeiTruck();
+    this.buildWheels();
     this.buildHeadlights();
     scene.add(this.root);
     scene.add(this.particleRoot);
     scene.add(this.tireStreakRoot);
+  }
+
+  public getVehicleSkin(): VehicleSkin {
+    return this.currentSkin;
+  }
+
+  public setVehicleSkin(skin: VehicleSkin): void {
+    if (this.currentSkin === skin) return;
+    this.currentSkin = skin;
+    this.modelContainer.clear();
+    if (skin === 'cybertruck') {
+      this.buildCybertruckModel();
+    } else {
+      this.buildPlaceholderKeiTruck();
+    }
   }
 
   /**
@@ -150,7 +168,7 @@ export class TruckKun {
     return tex;
   }
 
-  private createPlateTexture(): THREE.CanvasTexture {
+  private createPlateTexture(topLine = '異世界 480', bottomLine = '15-3K'): THREE.CanvasTexture {
     const canvas = document.createElement('canvas');
     canvas.width = 256;
     canvas.height = 128;
@@ -164,9 +182,9 @@ export class TruckKun {
     ctx.fillStyle = '#111';
     ctx.font = 'bold 28px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('異世界 480', 128, 42);
-    ctx.font = '900 54px monospace';
-    ctx.fillText('15-3K', 128, 102);
+    ctx.fillText(topLine, 128, 42);
+    ctx.font = '900 50px monospace';
+    ctx.fillText(bottomLine, 128, 102);
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -300,7 +318,112 @@ export class TruckKun {
       tail.position.set(side * 0.68, 0.74, -2.12);
       this.modelContainer.add(tail);
     }
+  }
 
+  /**
+   * Secret Final-Stage-Clear Easter Egg: Angular Stainless-Steel Cybertruck!
+   */
+  private buildCybertruckModel(): void {
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0xd0dae6,
+      metalness: 0.82,
+      roughness: 0.22,
+    });
+    const darkTrim = new THREE.MeshStandardMaterial({
+      color: 0x151923,
+      roughness: 0.7,
+      metalness: 0.35,
+    });
+    const armoredGlass = new THREE.MeshStandardMaterial({
+      color: 0x0b1524,
+      emissive: 0x050e1c,
+      roughness: 0.08,
+      metalness: 0.9,
+    });
+
+    // Lower armored skid chassis
+    const lowerHull = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.44, 4.3), darkTrim);
+    lowerHull.position.set(0, 0.62, 0);
+    this.modelContainer.add(lowerHull);
+
+    // Iconic triangular wedge stainless-steel exoskeleton (side profile extruded along X)
+    const wedgeShape = new THREE.Shape();
+    wedgeShape.moveTo(-2.15, 0.72); // rear bumper bottom
+    wedgeShape.lineTo(2.18, 0.72); // front bumper bottom
+    wedgeShape.lineTo(2.14, 1.24); // sharp front nose
+    wedgeShape.lineTo(0.28, 2.06); // iconic sharp roof apex!
+    wedgeShape.lineTo(-2.12, 1.46); // long sloped vault tonneau cover
+    wedgeShape.closePath();
+
+    const wedgeGeo = new THREE.ExtrudeGeometry(wedgeShape, {
+      depth: 1.94,
+      bevelEnabled: false,
+    });
+    // Orient extrusion so X is width (-0.97..+0.97) and +Z is forward!
+    wedgeGeo.translate(0, 0, -0.97);
+    wedgeGeo.rotateY(-Math.PI / 2);
+
+    const bodyMesh = new THREE.Mesh(wedgeGeo, steelMat);
+    bodyMesh.castShadow = true;
+    this.modelContainer.add(bodyMesh);
+
+    // Sloped Armored Windshield + Side Glass Triangle
+    const glassShape = new THREE.Shape();
+    glassShape.moveTo(1.78, 1.38);
+    glassShape.lineTo(0.28, 1.98);
+    glassShape.lineTo(-0.78, 1.72);
+    glassShape.lineTo(-0.78, 1.38);
+    glassShape.closePath();
+    const glassGeo = new THREE.ExtrudeGeometry(glassShape, {
+      depth: 1.97,
+      bevelEnabled: false,
+    });
+    glassGeo.translate(0, 0, -0.985);
+    glassGeo.rotateY(-Math.PI / 2);
+    this.modelContainer.add(new THREE.Mesh(glassGeo, armoredGlass));
+
+    // Angular Trapezoidal Black Fender Flares over all 4 wheels
+    for (const sx of [-1, 1]) {
+      for (const sz of [1.32, -1.18]) {
+        const flare = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.42, 1.15), darkTrim);
+        flare.position.set(sx * 0.99, 0.88, sz);
+        this.modelContainer.add(flare);
+      }
+    }
+
+    // Full-Width Blinding White Cyber Front LED Lightbar!
+    const frontLedMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const frontLed = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.1, 0.08), frontLedMat);
+    frontLed.position.set(0, 1.22, 2.17);
+    this.modelContainer.add(frontLed);
+
+    // Full-Width Glowing Crimson Cyber Rear Taillight Bar!
+    const rearLed = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.12, 0.08), this.brakeLightMat);
+    rearLed.position.set(0, 1.4, -2.14);
+    this.modelContainer.add(rearLed);
+
+    // Subtle Cyan Underglow + Glowing Dimensional Portal Core peeking out of the vault!
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.4, 0), this.coreMat);
+    core.position.set(0, 1.88, -1.12);
+    core.name = 'isekai-core';
+    this.modelContainer.add(core);
+
+    // Neon Roof Strip (flashes like the lightbar)
+    const roofL = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.08, 0.14), this.sirenLeftMat);
+    roofL.position.set(-0.34, 2.09, 0.28);
+    const roofR = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.08, 0.14), this.sirenRightMat);
+    roofR.position.set(0.34, 2.09, 0.28);
+    this.modelContainer.add(roofL, roofR);
+
+    // Cheeky "CYBER 420" Japanese License Plate on rear!
+    const plateMat = new THREE.MeshBasicMaterial({ map: this.createPlateTexture('CYBER', '420-X') });
+    const rearPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.25), plateMat);
+    rearPlate.position.set(0, 0.98, -2.16);
+    rearPlate.rotation.y = Math.PI;
+    this.modelContainer.add(rearPlate);
+  }
+
+  private buildWheels(): void {
     // Wheels (2 steering front, 2 fixed rear)
     const wheelPositions: Array<{ x: number; z: number; front: boolean }> = [
       { x: -0.94, z: 1.32, front: true },
@@ -309,6 +432,11 @@ export class TruckKun {
       { x: 0.94, z: -1.18, front: false },
     ];
 
+    const darkTrim = new THREE.MeshStandardMaterial({
+      color: 0x1b202d,
+      roughness: 0.65,
+      metalness: 0.3,
+    });
     const tireMat = new THREE.MeshStandardMaterial({ color: 0x15171e, roughness: 0.85 });
     const rimMat = new THREE.MeshStandardMaterial({ color: 0xd6deed, metalness: 0.75, roughness: 0.25 });
 

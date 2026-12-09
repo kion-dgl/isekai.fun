@@ -35,6 +35,16 @@ const BUNDLED_PLAYLIST: PlaylistTrack[] = [
   { url: '/audio/track8.mp3', title: 'Ratio Overdrive' },
   { url: '/audio/track9.mp3', title: 'Kei Truck To Another World' },
   { url: '/audio/track10.mp3', title: 'Timeline Abyss' },
+  { url: '/audio/track11.mp3', title: 'Night Of The Kei Truck' },
+  { url: '/audio/track12.mp3', title: 'Night Of The Kei Truck (Turbo)' },
+  { url: '/audio/track13.mp3', title: 'Main Character Delivery' },
+  { url: '/audio/track14.mp3', title: 'Main Character Delivery (Hyper)' },
+  { url: '/audio/track15.mp3', title: 'Final Stage Goddess' },
+  { url: '/audio/track16.mp3', title: 'Final Stage Goddess (Overdrive)' },
+  { url: '/audio/track17.mp3', title: 'Cyber Drift Overdrive' },
+  { url: '/audio/track18.mp3', title: 'Cyber Drift Overdrive (Neon)' },
+  { url: '/audio/track19.mp3', title: 'Blue Check Breakdown' },
+  { url: '/audio/track20.mp3', title: 'Blue Check Breakdown (Ratio)' },
 ];
 
 function detectIOS(): boolean {
@@ -62,7 +72,7 @@ export class MusicPlayer {
   private customName: string | null = null;
   // Populate bundled playlist synchronously so instant mobile taps never race network HEAD checks!
   private playlist: PlaylistTrack[] = [...BUNDLED_PLAYLIST];
-  private playlistIndex = 0;
+  private playlistIndex = Math.floor(Math.random() * BUNDLED_PLAYLIST.length);
   private activeUrl: string | null = null;
   private wantPlaying = false;
   private lastAppliedRate = 1.0;

@@ -173,6 +173,16 @@
               <strong>START RUN</strong>
               <span>4 Stages • Open Cliffs • Beat Final Stage to Meet the Goddess</span>
             </button>
+
+            <!-- Secret Easter Egg Vehicle Switcher (only revealed after clearing Final Stage!) -->
+            <div id="vehicle-unlock-strip" class="vehicle-strip hidden">
+              <span class="vehicle-label">⚡ SECRET GARAGE</span>
+              <div class="vehicle-toggle">
+                <button id="btn-veh-truck" type="button" class="veh-btn active">🚚 TRUCK-KUN</button>
+                <button id="btn-veh-cyber" type="button" class="veh-btn">⚡ CYBERTRUCK</button>
+              </div>
+            </div>
+
             <div class="radio-strip">
               <span id="roster-pool-meta" class="radio-meta">Loading real X moots…</span>
               <div class="radio-controls">
@@ -217,6 +227,10 @@
               </div>
 
               <div id="pb-banner" class="pb-banner hidden">🔥 NEW PERSONAL BEST!</div>
+              <div id="cyber-unlock-banner" class="cyber-unlock-banner hidden">
+                <span>⚡ SECRET UNLOCKED: <strong>CYBERTRUCK</strong> MODE!</span>
+                <button id="btn-equip-cyber" type="button" class="mini-btn cyber-equip-btn">EQUIP ⚡</button>
+              </div>
 
               <div class="breakdown-table">
                 <div class="breakdown-row">
@@ -284,8 +298,40 @@
               </button>
             </div>
 
-            <!-- RIGHT COLUMN: Authentic X / Twitter Post Preview & Media Switcher -->
+            <!-- RIGHT COLUMN: Focused Login-First CTA for Guests, Authentic X Post Preview once Signed In -->
             <div class="report-col-share">
+              <!-- GUEST VIEW: Prioritize Read-Only X Sign-In FIRST -->
+              <div id="guest-claim-card" class="x-preview-card guest-claim-card hidden">
+                <div class="x-preview-head">
+                  <span class="x-preview-title">STEP 1 • SAVE TO LEADERBOARD</span>
+                  <span class="readonly-pill">🔒 READ-ONLY</span>
+                </div>
+
+                <div id="guest-claim-headline" class="guest-claim-headline">
+                  Sign in with X to claim your rank &amp; put your moots on the road!
+                </div>
+
+                <div class="media-stage tw-media">
+                  <img id="guest-score-card-img" class="score-card-img hidden" alt="Your Isekai Stage score card" />
+                </div>
+
+                <ul class="guest-perks">
+                  <li>🏆 Lock your score onto the Global Leaderboard</li>
+                  <li>👥 Spawn your real X moots &amp; PFPs on Mt. Timeline</li>
+                  <li>🎬 Unlock one-click X posting + Score Card &amp; MP4 proofs</li>
+                </ul>
+
+                <button id="btn-guest-claim-x" type="button" class="x-btn guest-claim-btn">
+                  𝕏 SIGN IN WITH X TO SAVE RANK
+                </button>
+
+                <div class="guest-trust-row">
+                  <span class="trust-note">🔒 Read-only login — we never post to X for you.</span>
+                  <a id="btn-guest-dl-card" class="guest-dl-link hidden" download="isekai-meme-scorecard.png">⬇ Save PNG</a>
+                </div>
+              </div>
+
+              <!-- SIGNED-IN VIEW: Authentic X / Twitter Post Preview & Media Switcher -->
               <div id="tweet-draft-box" class="x-preview-card">
                 <div class="x-preview-head">
                   <span class="x-preview-title">PREVIEW YOUR 𝕏 POST</span>

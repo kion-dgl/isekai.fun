@@ -49,3 +49,39 @@ CREATE TABLE IF NOT EXISTS oauth_states (
   return_to TEXT NOT NULL DEFAULT '/',
   created_at INTEGER NOT NULL
 );
+
+-- Signed run-start nonces to prevent instant/replayed score submissions
+CREATE TABLE IF NOT EXISTS run_nonces (
+  nonce TEXT PRIMARY KEY,
+  x_user_id TEXT,
+  started_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_nonces_started ON run_nonces (started_at);
+
+-- Compact RLE input logs for recorded runs (anti-cheat playback & audit)
+CREATE TABLE IF NOT EXISTS run_replays (
+  leaderboard_id INTEGER PRIMARY KEY,
+  x_user_id TEXT NOT NULL,
+  score INTEGER NOT NULL,
+  stage_number INTEGER NOT NULL,
+  duration_sec REAL NOT NULL,
+  tick_count INTEGER NOT NULL,
+  input_log_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Mario Maker-style cliff wipeout markers showing where other drivers flew off!
+CREATE TABLE IF NOT EXISTS cliff_falls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  stage_number INTEGER NOT NULL,
+  track_index INTEGER NOT NULL,
+  x REAL NOT NULL,
+  y REAL NOT NULL,
+  z REAL NOT NULL,
+  x_handle TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cliff_falls_stage ON cliff_falls (stage_number, created_at DESC);

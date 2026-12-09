@@ -12,7 +12,7 @@ const engine = new GameEngine(canvas, speedlinesCanvas, {
   onIsekai: (ev) => hud.onIsekai(ev),
   onStageAdvance: (stage, timeAddedSec, checkpointBonus) =>
     hud.onStageAdvance(stage, timeAddedSec, checkpointBonus),
-  onCliffFallStart: () => hud.onCliffFallStart(),
+  onCliffFallStart: (spot) => hud.onCliffFallStart(spot),
   onRunComplete: (summary) => hud.onRunComplete(summary),
   onQuickRestartRequest: () => hud.quickRestart(),
 });
