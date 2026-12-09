@@ -191,32 +191,28 @@ export class HudController {
   }
 
   private bindMusicUpload(): void {
-    const updateStatus = (name: string | null) => {
-      if (name) {
-        const clean = name.length > 26 ? `${name.slice(0, 24)}…` : name;
-        this.musicStatusEl.textContent = `♪ ${clean}`;
-        this.musicStatusEl.classList.add('loaded');
-        this.clearMusicBtn.classList.remove('hidden');
-      } else {
-        this.musicStatusEl.textContent = 'No track loaded';
-        this.musicStatusEl.classList.remove('loaded');
-        this.clearMusicBtn.classList.add('hidden');
-      }
+    const refreshStatus = () => {
+      const label = this.engine.music.getDisplayStatus();
+      const clean = label.length > 30 ? `${label.slice(0, 28)}…` : label;
+      this.musicStatusEl.textContent = clean;
+      const loaded = label !== 'No track loaded';
+      this.musicStatusEl.classList.toggle('loaded', loaded);
+      this.clearMusicBtn.classList.toggle('hidden', !this.engine.music.hasCustomTrack());
     };
 
-    void this.engine.music.init(updateStatus);
+    void this.engine.music.init(() => refreshStatus());
 
     this.musicFileInput.addEventListener('change', async () => {
       const file = this.musicFileInput.files?.[0];
       if (!file) return;
-      const name = await this.engine.music.uploadFile(file);
-      updateStatus(name);
+      await this.engine.music.uploadFile(file);
+      refreshStatus();
       this.musicFileInput.value = '';
     });
 
     this.clearMusicBtn.addEventListener('click', async () => {
       await this.engine.music.clearCustomTrack();
-      updateStatus(null);
+      refreshStatus();
     });
   }
 

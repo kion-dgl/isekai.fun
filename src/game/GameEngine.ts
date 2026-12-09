@@ -226,7 +226,6 @@ export class GameEngine {
 
   public startRun(mode: GameMode, roster: MootProfile[]): void {
     this.audio.unlock();
-    this.music.startRunMusic();
     this.mode = mode;
     this.currentRoster = roster;
     this.running = true;
@@ -247,6 +246,7 @@ export class GameEngine {
 
     this.loadStage(1, 0);
     this.timeRemaining = this.stageConfig.timeBonusSec;
+    this.music.startRunMusic(1, this.stageConfig.musicBaseRate);
   }
 
   private advanceToNextStage(): void {
@@ -264,6 +264,7 @@ export class GameEngine {
     this.audio.playFinishFanfare();
     this.screenShake = 0.4;
     this.loadStage(nextNum, carrySpeed);
+    this.music.onStageChange(nextNum, nextCfg.musicBaseRate);
     this.callbacks.onStageAdvance(nextCfg, nextCfg.timeBonusSec, checkpointBonus);
   }
 
@@ -626,7 +627,11 @@ export class GameEngine {
   private finishRun(outcome: RunOutcome): void {
     this.running = false;
     this.audio.updateContinuous(false, 0, 0, 0, false);
-    this.music.stop();
+    if (outcome === 'cleared') {
+      this.music.playClearTheme();
+    } else {
+      this.music.stop();
+    }
     this.speedlinesCtx.clearRect(0, 0, this.speedlinesCanvas.width, this.speedlinesCanvas.height);
 
     const st = this.physics.state;

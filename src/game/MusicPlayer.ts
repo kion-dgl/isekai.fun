@@ -1,7 +1,7 @@
 /**
- * Eurobeat BGM player supporting:
- * 1. User-uploaded audio files (MP3/WAV/OGG/M4A from Suno, etc.) persisted in IndexedDB
- * 2. Optional static fallback at /audio/eurobeat.mp3
+ * Multi-Stage Eurobeat BGM player supporting:
+ * 1. Bundled per-stage Suno Eurobeat soundtrack (/audio/stage1.mp3 .. stage4.mp3 + /audio/clear.mp3)
+ * 2. Optional custom user-uploaded override persisted in IndexedDB
  * 3. Arcade speed-up during drifts & comical tape-stop slowdown on cliff wipeouts!
  */
 
@@ -14,62 +14,93 @@ interface StoredTrack {
   blob: Blob;
 }
 
+const STAGE_TRACK_META: Record<number, { url: string; label: string }> = {
+  1: { url: '/audio/stage1.mp3', label: 'Truck-Kun Express' },
+  2: { url: '/audio/stage2.mp3', label: 'No Guardrails Tonight' },
+  3: { url: '/audio/stage3.mp3', label: 'Shadowban Drifting' },
+  4: { url: '/audio/stage4.mp3', label: 'Gas Gas Isekai (Final Overdrive)' },
+};
+
 export class MusicPlayer {
   private audioEl: HTMLAudioElement | null = null;
-  private objectUrl: string | null = null;
+  private customUrl: string | null = null;
+  private customName: string | null = null;
+  private availableStageUrls = new Map<number, string>();
+  private clearTrackUrl: string | null = null;
+  private activeUrl: string | null = null;
   private isPlaying = false;
 
   public enabled = true;
-  public volume = 0.55;
+  public volume = 0.56;
   public trackName: string | null = null;
 
   public async init(onTrackReady?: (name: string | null) => void): Promise<void> {
-    // 1. Try restoring previously uploaded track from IndexedDB
+    // 1. Discover bundled per-stage Suno tracks in /audio/
+    await Promise.all(
+      [1, 2, 3, 4].map(async (stage) => {
+        const meta = STAGE_TRACK_META[stage];
+        if (await this.checkAudioExists(meta.url)) {
+          this.availableStageUrls.set(stage, meta.url);
+        }
+      })
+    );
+    if (await this.checkAudioExists('/audio/clear.mp3')) {
+      this.clearTrackUrl = '/audio/clear.mp3';
+    }
+
+    // 2. Restore optional custom uploaded track from IndexedDB
     try {
       const saved = await this.loadFromDb();
       if (saved) {
-        this.bindBlob(saved.blob, saved.name);
+        this.setCustomBlob(saved.blob, saved.name);
         onTrackReady?.(this.trackName);
         return;
       }
     } catch {
-      // Ignore IndexedDB unavailability (e.g., private browsing)
+      // Ignore IndexedDB errors
     }
 
-    // 2. Otherwise check if a bundled /audio/eurobeat.mp3 exists in public/
+    if (this.availableStageUrls.size > 0) {
+      this.trackName = `Built-in Suno OST (${this.availableStageUrls.size} tracks)`;
+    } else {
+      this.trackName = null;
+    }
+    onTrackReady?.(this.trackName);
+  }
+
+  private async checkAudioExists(url: string): Promise<boolean> {
     try {
-      const res = await fetch('/audio/eurobeat.mp3', { method: 'HEAD' });
+      const res = await fetch(url, { method: 'HEAD' });
       const ct = res.headers.get('content-type') || '';
-      if (res.ok && (ct.startsWith('audio/') || ct.includes('octet-stream'))) {
-        this.bindUrl('/audio/eurobeat.mp3', 'eurobeat.mp3 (bundled)');
-        onTrackReady?.(this.trackName);
-        return;
-      }
+      return res.ok && (ct.startsWith('audio/') || ct.includes('octet-stream'));
     } catch {
-      // No bundled track yet — totally fine!
+      return false;
     }
-
-    onTrackReady?.(null);
   }
 
   public async uploadFile(file: File): Promise<string> {
-    this.bindBlob(file, file.name);
+    this.setCustomBlob(file, file.name);
     try {
       await this.saveToDb({ name: file.name, blob: file });
     } catch {
-      // Non-fatal if storage quota is blocked
+      // Non-fatal
     }
     return file.name;
   }
 
   public async clearCustomTrack(): Promise<void> {
     this.stop();
-    if (this.objectUrl) {
-      URL.revokeObjectURL(this.objectUrl);
-      this.objectUrl = null;
+    if (this.customUrl) {
+      URL.revokeObjectURL(this.customUrl);
+      this.customUrl = null;
     }
+    this.customName = null;
+    this.activeUrl = null;
     this.audioEl = null;
-    this.trackName = null;
+    this.trackName =
+      this.availableStageUrls.size > 0
+        ? `Built-in Suno OST (${this.availableStageUrls.size} tracks)`
+        : null;
     try {
       await this.deleteFromDb();
     } catch {
@@ -77,35 +108,86 @@ export class MusicPlayer {
     }
   }
 
-  private bindBlob(blob: Blob, name: string): void {
-    if (this.objectUrl) {
-      URL.revokeObjectURL(this.objectUrl);
-    }
-    this.objectUrl = URL.createObjectURL(blob);
-    this.bindUrl(this.objectUrl, name);
+  public hasCustomTrack(): boolean {
+    return this.customUrl !== null;
   }
 
-  private bindUrl(url: string, name: string): void {
-    this.stop();
+  private setCustomBlob(blob: Blob, name: string): void {
+    if (this.customUrl) {
+      URL.revokeObjectURL(this.customUrl);
+    }
+    this.customUrl = URL.createObjectURL(blob);
+    this.customName = name;
+    this.trackName = name;
+  }
+
+  private resolveUrlForStage(stageNumber: number): string | null {
+    if (this.customUrl) return this.customUrl;
+    if (this.availableStageUrls.has(stageNumber)) {
+      return this.availableStageUrls.get(stageNumber)!;
+    }
+    // Fallback to highest available stage track (e.g. stage3.mp3 for Stage 4 if stage4.mp3 not yet added)
+    for (let s = stageNumber - 1; s >= 1; s--) {
+      if (this.availableStageUrls.has(s)) {
+        return this.availableStageUrls.get(s)!;
+      }
+    }
+    return this.availableStageUrls.values().next().value ?? null;
+  }
+
+  private playUrl(url: string, restartIfSame: boolean, baseRate = 1.0): void {
+    if (!this.enabled) return;
+
+    if (this.audioEl && this.activeUrl === url) {
+      if (restartIfSame) {
+        this.audioEl.currentTime = 0;
+      }
+      this.audioEl.playbackRate = baseRate;
+      this.audioEl.volume = this.volume;
+      this.isPlaying = true;
+      void this.audioEl.play().catch(() => {});
+      return;
+    }
+
+    if (this.audioEl) {
+      this.audioEl.pause();
+    }
+
     const el = new Audio(url);
     el.loop = true;
     el.preload = 'auto';
     el.volume = this.volume;
-    // Allow pitch-shift tape-stop effect when falling off a cliff!
+    el.playbackRate = baseRate;
     (el as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = false;
+
     this.audioEl = el;
-    this.trackName = name;
+    this.activeUrl = url;
+    this.isPlaying = true;
+    void el.play().catch(() => {});
   }
 
-  public startRunMusic(): void {
-    if (!this.audioEl || !this.enabled) return;
-    this.audioEl.currentTime = 0;
-    this.audioEl.playbackRate = 1.0;
-    this.audioEl.volume = this.volume;
-    this.isPlaying = true;
-    void this.audioEl.play().catch(() => {
-      // Browser autoplay policy fallback handled on next user gesture
-    });
+  public startRunMusic(stageNumber = 1, baseRate = 1.0): void {
+    const url = this.resolveUrlForStage(stageNumber);
+    if (!url) return;
+    this.playUrl(url, true, baseRate);
+  }
+
+  public onStageChange(stageNumber: number, baseRate = 1.0): void {
+    // If the user uploaded a single custom track, keep it pumping continuously without restarting!
+    if (this.customUrl) return;
+    const url = this.resolveUrlForStage(stageNumber);
+    if (!url) return;
+    // Switch seamlessly into the next stage's Suno Eurobeat anthem!
+    this.playUrl(url, false, baseRate);
+  }
+
+  public playClearTheme(): void {
+    if (!this.enabled) return;
+    if (this.clearTrackUrl) {
+      this.playUrl(this.clearTrackUrl, true, 1.0);
+    } else {
+      this.stop();
+    }
   }
 
   public stop(): void {
@@ -118,11 +200,10 @@ export class MusicPlayer {
 
   public setEnabled(enabled: boolean, currentlyInRun: boolean): void {
     this.enabled = enabled;
-    if (!this.audioEl) return;
     if (!enabled) {
-      this.audioEl.pause();
+      this.audioEl?.pause();
       this.isPlaying = false;
-    } else if (currentlyInRun) {
+    } else if (currentlyInRun && this.audioEl) {
       this.isPlaying = true;
       void this.audioEl.play().catch(() => {});
     }
@@ -139,7 +220,6 @@ export class MusicPlayer {
 
     let targetRate = stageBaseRate;
     if (isFalling) {
-      // Comical vinyl/tape-stop pitch drop when Truck-kun flies off a cliff!
       targetRate = 0.3;
     } else if (isGutterHook) {
       targetRate = stageBaseRate + 0.05;
@@ -148,8 +228,17 @@ export class MusicPlayer {
     }
 
     const rateLerp = isFalling ? dt * 3.8 : dt * 4.5;
-    const nextRate = this.audioEl.playbackRate + (targetRate - this.audioEl.playbackRate) * Math.min(1, rateLerp);
+    const nextRate =
+      this.audioEl.playbackRate + (targetRate - this.audioEl.playbackRate) * Math.min(1, rateLerp);
     this.audioEl.playbackRate = Math.max(0.25, Math.min(1.25, nextRate));
+  }
+
+  public getDisplayStatus(): string {
+    if (this.customName) return `♪ ${this.customName}`;
+    if (this.availableStageUrls.size > 0) {
+      return `♪ Suno OST (${this.availableStageUrls.size} stages loaded)`;
+    }
+    return 'No track loaded';
   }
 
   private openDb(): Promise<IDBDatabase> {
