@@ -1,0 +1,433 @@
+import * as THREE from 'three';
+import { MootProfile } from '../types';
+import { TougeTrack } from './Track';
+
+interface MootEntity {
+  profile: MootProfile;
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  leftArm: THREE.Mesh;
+  rightArm: THREE.Mesh;
+  targetRing: THREE.Mesh;
+  trackIndex: number;
+  baseLateral: number;
+  patrolPhase: number;
+  patrolAmp: number;
+  isCliffEdge: boolean;
+  state: 'active' | 'launched' | 'done';
+  launchVel: THREE.Vector3;
+  launchSpin: THREE.Vector3;
+  stateTimer: number;
+}
+
+interface IsekaiPortalFx {
+  group: THREE.Group;
+  ring: THREE.Mesh;
+  beam: THREE.Mesh;
+  age: number;
+  maxAge: number;
+}
+
+export class MootManager {
+  public readonly group = new THREE.Group();
+  private moots: MootEntity[] = [];
+  private portals: IsekaiPortalFx[] = [];
+  private roster: MootProfile[] = [];
+
+  private readonly portalRingGeo = new THREE.TorusGeometry(2.1, 0.22, 10, 28);
+  private readonly portalBeamGeo = new THREE.CylinderGeometry(1.75, 2.35, 38, 16, 1, true);
+  private track: TougeTrack;
+
+  constructor(scene: THREE.Scene, track: TougeTrack) {
+    this.track = track;
+    scene.add(this.group);
+  }
+
+  public setTrack(track: TougeTrack): void {
+    this.track = track;
+  }
+
+  public setRoster(profiles: MootProfile[]): void {
+    this.clearAll();
+    this.roster = profiles;
+    const N = this.track.samples.length;
+    const stageNum = this.track.config.stageNumber;
+
+    let seed = 0;
+    const spawn = (trackIndex: number, lateral: number, isCliffEdge: boolean, patrolAmp: number) => {
+      const idx = THREE.MathUtils.clamp(trackIndex, 14, N - 10);
+      const profile = this.roster[seed % this.roster.length];
+      const entity = this.createMootEntity(profile, idx, lateral, isCliffEdge, patrolAmp, seed);
+      seed++;
+      this.moots.push(entity);
+      this.group.add(entity.root);
+    };
+
+    // 1. Safe/mid-lane warm-up & rhythmic touge targets (more weaving on higher stages!)
+    const safeIndices = [24, 42, 62, 128, 152, 206, 238, 294, 326, 360, 378];
+    const safeOffsets = [0, -1.6, 1.8, -1.3, 1.6, 0.4, -1.8, 1.7, -1.0, 1.9, 0];
+    const weaveAmp = stageNum >= 2 ? 1.8 : 1.1;
+    safeIndices.forEach((idx, i) => spawn(idx, safeOffsets[i % safeOffsets.length], false, weaveAmp));
+
+    // 2. HIGH-RISK CLIFF-EDGE CLUSTERS (more clusters & closer to the edge on Stage 2+!)
+    const clusterCenters =
+      stageNum === 1 ? [84, 106, 174, 256, 274, 338] : [68, 96, 148, 184, 224, 266, 308, 344];
+    for (const centerIdx of clusterCenters) {
+      const s = this.track.samples[centerIdx];
+      let cliffSide: -1 | 1 = 1;
+      if (s.leftBarrier === 'open_cliff' && s.rightBarrier === 'open_cliff') {
+        cliffSide = s.curvature >= 0 ? -1 : 1;
+      } else if (s.leftBarrier === 'open_cliff') {
+        cliffSide = -1;
+      } else if (s.rightBarrier === 'open_cliff') {
+        cliffSide = 1;
+      } else {
+        cliffSide = s.curvature > 0 ? -1 : 1;
+      }
+
+      // Razor-close bait placement on higher stages!
+      const edgeMargin = stageNum >= 2 ? 0.72 : 1.05;
+      const edgeLat = cliffSide * (this.track.roadHalfWidth - edgeMargin);
+      spawn(centerIdx - 4, edgeLat * 0.92, true, stageNum >= 3 ? 0.55 : 0.25);
+      spawn(centerIdx, edgeLat, true, stageNum >= 3 ? 0.55 : 0.25);
+      spawn(centerIdx + 4, edgeLat * 0.92, true, stageNum >= 3 ? 0.55 : 0.25);
+    }
+
+    // 3. Final Crosswalk Crowd before the Stage Checkpoint Portal!
+    const spread = Math.min(3.6, this.track.roadHalfWidth - 1.1);
+    const crosswalkCrowd: Array<[number, number]> = [
+      [402, -spread],
+      [405, -spread * 0.35],
+      [405, spread * 0.45],
+      [408, spread],
+      [421, -spread * 0.85],
+      [424, -spread * 0.1],
+      [424, spread * 0.7],
+      [427, -spread * 0.55],
+      [439, -spread * 0.7],
+      [442, 0.1],
+      [442, spread * 0.8],
+    ];
+    for (const [idx, lat] of crosswalkCrowd) {
+      spawn(idx, lat, false, 1.5);
+    }
+  }
+
+  private clearAll(): void {
+    for (const m of this.moots) {
+      this.group.remove(m.root);
+    }
+    this.moots = [];
+    for (const p of this.portals) {
+      this.group.remove(p.group);
+    }
+    this.portals = [];
+  }
+
+  private createFaceTexture(profile: MootProfile, isCliffEdge: boolean): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.fillStyle = profile.accentColor;
+    ctx.fillRect(0, 0, 256, 256);
+
+    const grad = ctx.createRadialGradient(90, 80, 10, 128, 128, 170);
+    grad.addColorStop(0, 'rgba(255,255,255,0.45)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.18)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 256);
+
+    ctx.fillStyle = '#111521';
+    ctx.beginPath();
+    ctx.arc(88, 108, 16, 0, Math.PI * 2);
+    ctx.arc(168, 108, 16, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(93, 103, 5, 0, Math.PI * 2);
+    ctx.arc(173, 103, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Wide-eyed anime panic face!
+    ctx.strokeStyle = '#111521';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.arc(128, 156, 16, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.font = '900 44px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(profile.displayName.slice(0, 2).toUpperCase(), 128, 60);
+
+    ctx.strokeStyle = isCliffEdge ? '#ffd13b' : '#ffffff';
+    ctx.lineWidth = 16;
+    ctx.strokeRect(8, 8, 240, 240);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  private createNametagSprite(profile: MootProfile, isCliffEdge: boolean): THREE.Sprite {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 112;
+    const ctx = canvas.getContext('2d')!;
+
+    ctx.fillStyle = isCliffEdge ? 'rgba(42, 24, 4, 0.92)' : 'rgba(10, 14, 28, 0.86)';
+    ctx.beginPath();
+    ctx.roundRect(14, 14, 484, 84, 24);
+    ctx.fill();
+
+    ctx.strokeStyle = isCliffEdge ? '#ffd13b' : profile.accentColor;
+    ctx.lineWidth = 7;
+    ctx.stroke();
+
+    ctx.fillStyle = isCliffEdge ? '#ffd13b' : '#ffffff';
+    ctx.font = '800 40px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const raw = isCliffEdge ? `★ ${profile.handle}` : profile.handle;
+    const label = raw.length > 18 ? `${raw.slice(0, 17)}…` : raw;
+    ctx.fillText(label, 256, 58);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const sprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false })
+    );
+    sprite.scale.set(4.1, 0.9, 1);
+    sprite.position.set(0, 3.25, 0);
+    return sprite;
+  }
+
+  private createMootEntity(
+    profile: MootProfile,
+    trackIndex: number,
+    baseLateral: number,
+    isCliffEdge: boolean,
+    patrolAmp: number,
+    seed: number
+  ): MootEntity {
+    const root = new THREE.Group();
+    const bodyGroup = new THREE.Group();
+    root.add(bodyGroup);
+
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: profile.accentColor,
+      roughness: 0.45,
+      metalness: 0.1,
+    });
+    const pantsMat = new THREE.MeshStandardMaterial({ color: 0x202636, roughness: 0.8 });
+    const faceMat = new THREE.MeshBasicMaterial({ map: this.createFaceTexture(profile, isCliffEdge) });
+
+    const legL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.65, 0.28), pantsMat);
+    legL.position.set(-0.2, 0.34, 0);
+    const legR = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.65, 0.28), pantsMat);
+    legR.position.set(0.2, 0.34, 0);
+
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.92, 0.52), accentMat);
+    torso.position.set(0, 1.12, 0);
+
+    const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 0.24), accentMat);
+    leftArm.position.set(-0.6, 1.24, 0);
+    const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 0.24), accentMat);
+    rightArm.position.set(0.6, 1.24, 0);
+
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.95, 0.95), [
+      accentMat,
+      accentMat,
+      accentMat,
+      accentMat,
+      faceMat,
+      faceMat,
+    ]);
+    head.position.set(0, 2.08, 0);
+
+    bodyGroup.add(legL, legR, torso, leftArm, rightArm, head);
+    root.add(this.createNametagSprite(profile, isCliffEdge));
+
+    // Gold glowing target ring for high-risk cliff-edge moots!
+    const targetRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.95, isCliffEdge ? 1.45 : 1.22, 24),
+      new THREE.MeshBasicMaterial({
+        color: isCliffEdge ? '#ffd13b' : profile.accentColor,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9,
+      })
+    );
+    targetRing.rotation.x = -Math.PI / 2;
+    targetRing.position.y = 0.08;
+    root.add(targetRing);
+
+    const entity: MootEntity = {
+      profile,
+      root,
+      bodyGroup,
+      leftArm,
+      rightArm,
+      targetRing,
+      trackIndex,
+      baseLateral,
+      patrolPhase: seed * 1.23,
+      patrolAmp,
+      isCliffEdge,
+      state: 'active',
+      launchVel: new THREE.Vector3(),
+      launchSpin: new THREE.Vector3(),
+      stateTimer: 0,
+    };
+
+    this.placeOnTrack(entity);
+    return entity;
+  }
+
+  private placeOnTrack(m: MootEntity): void {
+    const s = this.track.samples[m.trackIndex];
+    const lat = THREE.MathUtils.clamp(
+      m.baseLateral + Math.sin(m.patrolPhase) * m.patrolAmp,
+      -this.track.roadHalfWidth + 0.85,
+      this.track.roadHalfWidth - 0.85
+    );
+    m.root.position.copy(s.center).addScaledVector(s.right, lat);
+    m.bodyGroup.rotation.set(0, Math.atan2(-s.tangent.x, -s.tangent.z), 0);
+    m.bodyGroup.position.set(0, 0, 0);
+    m.targetRing.visible = true;
+  }
+
+  public update(
+    dt: number,
+    truckPos: THREE.Vector3,
+    truckYaw: number,
+    truckSpeedMs: number,
+    truckFalling: boolean,
+    onIsekaiHit: (profile: MootProfile, isCliffEdge: boolean) => void
+  ): void {
+    // Generous arcade hit radius so tail-whipping cliff drifts scoop clusters cleanly!
+    const hitRadiusSq = 2.9 * 2.9;
+
+    const dodgeSpeed = this.track.config.mootDodgeSpeed;
+
+    for (const m of this.moots) {
+      if (m.state === 'active') {
+        m.patrolPhase += dt * dodgeSpeed;
+        this.placeOnTrack(m);
+        m.bodyGroup.position.y = Math.abs(Math.sin(m.patrolPhase * 3.5)) * 0.18;
+        m.leftArm.rotation.z = 0.5 + Math.sin(m.patrolPhase * 6.5) * 0.55;
+        m.rightArm.rotation.z = -0.5 - Math.sin(m.patrolPhase * 6.5) * 0.55;
+        const pulse = 1 + Math.sin(m.patrolPhase * (m.isCliffEdge ? 7 : 4)) * 0.14;
+        m.targetRing.scale.setScalar(pulse);
+
+        if (!truckFalling) {
+          const dx = truckPos.x - m.root.position.x;
+          const dz = truckPos.z - m.root.position.z;
+          const dy = Math.abs(truckPos.y - m.root.position.y);
+          if (dx * dx + dz * dz <= hitRadiusSq && dy < 3.6) {
+            this.launchIntoIsekai(m, truckYaw, truckSpeedMs);
+            onIsekaiHit(m.profile, m.isCliffEdge);
+          }
+        }
+      } else if (m.state === 'launched') {
+        m.stateTimer += dt;
+        m.root.position.addScaledVector(m.launchVel, dt);
+        m.launchVel.y -= 11.5 * dt;
+        m.bodyGroup.rotation.x += m.launchSpin.x * dt;
+        m.bodyGroup.rotation.y += m.launchSpin.y * dt;
+        m.bodyGroup.rotation.z += m.launchSpin.z * dt;
+
+        const shrink = THREE.MathUtils.clamp(1 - (m.stateTimer - 0.65) / 0.75, 0.02, 1);
+        m.bodyGroup.scale.setScalar(shrink);
+
+        if (m.stateTimer >= 1.45) {
+          m.state = 'done';
+          m.root.visible = false;
+        }
+      }
+    }
+
+    for (let i = this.portals.length - 1; i >= 0; i--) {
+      const fx = this.portals[i];
+      fx.age += dt;
+      if (fx.age >= fx.maxAge) {
+        this.group.remove(fx.group);
+        this.portals.splice(i, 1);
+        continue;
+      }
+      const p = fx.age / fx.maxAge;
+      const expand = 0.5 + Math.sin(Math.min(1, p * 2.5) * (Math.PI / 2)) * 1.4;
+      fx.ring.scale.setScalar(expand);
+      fx.ring.rotation.z += dt * 7.5;
+      fx.beam.scale.set(1.2 - p * 0.9, 1, 1.2 - p * 0.9);
+      (fx.ring.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.95;
+      (fx.beam.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.52;
+    }
+  }
+
+  private launchIntoIsekai(m: MootEntity, truckYaw: number, truckSpeedMs: number): void {
+    m.state = 'launched';
+    m.stateTimer = 0;
+    m.targetRing.visible = false;
+
+    const launchSpeed = Math.max(18, Math.abs(truckSpeedMs) * 1.25);
+    m.launchVel.set(
+      Math.sin(truckYaw) * launchSpeed + (Math.random() - 0.5) * 6,
+      20 + Math.min(12, Math.abs(truckSpeedMs) * 0.32),
+      Math.cos(truckYaw) * launchSpeed + (Math.random() - 0.5) * 6
+    );
+    m.launchSpin.set(
+      (Math.random() - 0.5) * 18,
+      (Math.random() - 0.5) * 22,
+      (Math.random() - 0.5) * 18
+    );
+
+    this.spawnPortalFx(m.root.position, m.isCliffEdge ? '#ffd13b' : m.profile.accentColor);
+  }
+
+  private spawnPortalFx(pos: THREE.Vector3, accentHex: string): void {
+    const group = new THREE.Group();
+    group.position.copy(pos);
+
+    const ring = new THREE.Mesh(
+      this.portalRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: accentHex,
+        transparent: true,
+        opacity: 0.95,
+      })
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.4;
+
+    const beam = new THREE.Mesh(
+      this.portalBeamGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x8df6ff,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    beam.position.y = 19;
+
+    group.add(ring, beam);
+    this.group.add(group);
+    this.portals.push({ group, ring, beam, age: 0, maxAge: 1.25 });
+  }
+
+  public getActiveMootPositions(): Array<{ x: number; z: number; color: string; isCliffEdge: boolean }> {
+    return this.moots
+      .filter((m) => m.state === 'active')
+      .map((m) => ({
+        x: m.root.position.x,
+        z: m.root.position.z,
+        color: m.isCliffEdge ? '#ffd13b' : m.profile.accentColor,
+        isCliffEdge: m.isCliffEdge,
+      }));
+  }
+}

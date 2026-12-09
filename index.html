@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>TRUCK-KUN: ISEKAI STAGE — isekai.meme</title>
+    <meta name="description" content="Drift Truck-kun down 4 escalating stages of Mt. Timeline, dodge open cliffs & Community Notes, and lovingly isekai your X moots." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://isekai.meme/" />
+    <meta property="og:title" content="TRUCK-KUN: ISEKAI STAGE" />
+    <meta property="og:description" content="Drift a kei truck down Mt. Timeline and lovingly isekai your X moots across 4 escalating stages." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="TRUCK-KUN: ISEKAI STAGE (isekai.meme)" />
+    <meta name="twitter:description" content="Drift a kei truck down 4 escalating stages of Mt. Timeline and lovingly isekai your X moots." />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+      <canvas id="speedlines-canvas"></canvas>
+
+      <!-- Dramatic Cliff Wipeout Flash Banner -->
+      <div id="wipeout-flash" class="wipeout-flash hidden">
+        <div class="wipeout-text">TRUCK-KUN GOT ISEKAI'D!!</div>
+      </div>
+
+      <!-- Arcade Checkpoint Stage-Up Banner (No pause, pure Eurobeat momentum!) -->
+      <div id="stage-banner" class="stage-banner hidden">
+        <div id="stage-banner-kicker" class="stage-banner-kicker">✦ CHECKPOINT! TIME EXTENDED! ✦</div>
+        <div id="stage-banner-title" class="stage-banner-title">SECOND STAGE</div>
+        <div id="stage-banner-sub" class="stage-banner-sub">RATIO SKYWAY • +42s • x1.5 SCORE</div>
+      </div>
+
+      <!-- Live Arcade HUD -->
+      <div id="hud" class="hidden">
+        <!-- Top Left: Score + Combo -->
+        <div class="hud-top-left">
+          <div class="arcade-box score-box">
+            <div class="label">ISEKAI SCORE</div>
+            <div id="hud-score" class="value">0</div>
+            <div id="hud-isekai-count" class="sub-value">0 MOOTS ISEKAI'D</div>
+          </div>
+          <div id="hud-combo-wrap" class="combo-wrap hidden">
+            <div id="hud-combo" class="combo-badge">x2 COMBO</div>
+            <div class="combo-bar-track"><div id="hud-combo-bar" class="combo-bar-fill"></div></div>
+          </div>
+        </div>
+
+        <!-- Top Center: Stage Badge + Downhill Progress + Snappy Timer + Risk Badges -->
+        <div class="hud-top-center">
+          <div class="arcade-box timer-box">
+            <div id="hud-stage-pill" class="stage-pill">FIRST STAGE</div>
+            <div id="hud-sector-label" class="label">FOR YOU PEAK</div>
+            <div id="hud-timer" class="timer-value">46.0</div>
+            <div class="progress-row">
+              <div class="progress-track"><div id="hud-progress-fill" class="progress-fill"></div></div>
+              <span id="hud-progress-pct" class="progress-pct">0%</span>
+            </div>
+          </div>
+          <div id="hud-badges" class="badges-row">
+            <span id="badge-drift" class="badge badge-drift hidden">DRIFTING!</span>
+            <span id="badge-gutter" class="badge badge-gutter hidden">GUTTER HOOK x2!!</span>
+            <span id="badge-cliff" class="badge badge-cliff hidden">⚠ CLIFF EDGE!</span>
+          </div>
+        </div>
+
+        <!-- Top Right: Minimap + Quick Actions -->
+        <div class="hud-top-right">
+          <div class="minimap-wrap">
+            <canvas id="minimap-canvas" width="170" height="170"></canvas>
+            <div class="minimap-label">MT. TIMELINE → SHIBUYA</div>
+          </div>
+          <div class="hud-actions">
+            <button id="btn-bgm" class="mini-btn" title="Toggle Eurobeat BGM">BGM: ON</button>
+            <button id="btn-mute" class="mini-btn" title="Toggle Engine/SFX">SFX: ON</button>
+            <button id="btn-reset" class="mini-btn" title="Instant Restart [R]">RETRY [R]</button>
+            <button id="btn-menu" class="mini-btn" title="Back to Menu">MENU</button>
+          </div>
+        </div>
+
+        <!-- Center-Top Toast: Anime Isekai Light Novel Notification -->
+        <div id="isekai-toast" class="isekai-toast hidden">
+          <div class="toast-kicker">✦ ISEKAI DELIVERED! ✦</div>
+          <div id="toast-title" class="toast-title"></div>
+          <div id="toast-points" class="toast-points">+1,500 PTS</div>
+        </div>
+
+        <!-- Bottom Left: Controls Hint -->
+        <div class="hud-bottom-left desktop-only">
+          <div class="controls-hint">
+            <span><kbd>W</kbd>/<kbd>↑</kbd> Gas</span>
+            <span><kbd>S</kbd>/<kbd>↓</kbd> Brake</span>
+            <span><kbd>A</kbd><kbd>D</kbd> Steer</span>
+            <span><kbd>SPACE</kbd> Drift</span>
+            <span><kbd>R</kbd> Instant Retry</span>
+            <span><kbd>C</kbd> Cam</span>
+          </div>
+        </div>
+
+        <!-- Bottom Right: Initial D Speedometer & Tach -->
+        <div class="hud-bottom-right">
+          <div class="tach-cluster">
+            <div class="tach-top">
+              <div class="gear-box">
+                <div class="label">GEAR</div>
+                <div id="hud-gear" class="gear-val">1</div>
+              </div>
+              <div class="speed-box">
+                <div id="hud-speed" class="speed-val">0</div>
+                <div class="speed-unit">KM/H</div>
+              </div>
+            </div>
+            <div class="rpm-bar-track">
+              <div id="hud-rpm-bar" class="rpm-bar-fill"></div>
+            </div>
+            <div class="drift-meter-row">
+              <span class="label">SLIP ANGLE</span>
+              <span id="hud-drift-angle" class="drift-angle-val">0°</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mobile Touch Controls -->
+        <div id="touch-controls" class="touch-controls hidden">
+          <div class="touch-left">
+            <button id="touch-left-btn" class="touch-btn">◀</button>
+            <button id="touch-right-btn" class="touch-btn">▶</button>
+          </div>
+          <div class="touch-right">
+            <button id="touch-drift-btn" class="touch-btn touch-drift">DRIFT</button>
+            <button id="touch-gas-btn" class="touch-btn touch-gas">GAS</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Start Menu Overlay -->
+      <div id="menu-overlay" class="overlay">
+        <div class="menu-card">
+          <div class="eyebrow">MT. TIMELINE DOWNHILL → SHIBUYA CROSSING</div>
+          <h1 class="game-title">
+            <span class="title-main">TRUCK-KUN</span>
+            <span class="title-sub">ISEKAI STAGE</span>
+          </h1>
+          <p class="tagline">
+            Survive all <strong>4 escalating stages</strong> (First → Second → Third → Final Stage) without stopping the Eurobeat. Each checkpoint extends your timer and ratchets up the rage-bait: narrower roads, double open cliffs, and Community Note roadblocks.
+          </p>
+
+          <div class="menu-grid">
+            <div class="menu-section">
+              <h3>SELECT RUN</h3>
+              <div class="mode-buttons">
+                <button id="btn-start-arcade" class="primary-btn">
+                  <strong>ARCADE RUN (4 STAGES)</strong>
+                  <span>Checkpoints • Escalating cliffs • Beat Final Stage!</span>
+                </button>
+                <button id="btn-start-free" class="secondary-btn">
+                  <strong>FREE DRIFT PRACTICE</strong>
+                  <span>No timer • Auto-respawn • Practice all 4 stages</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="menu-section">
+              <h3>MOOT ROSTER <span class="pill">CUSTOM / PLACEHOLDER</span></h3>
+              <p class="small-note">Comma-separated @handles to place along Mt. Timeline:</p>
+              <textarea id="moot-input" rows="3" spellcheck="false">@kingstanky, @truckerchan, @runa, @maxskates, @stepperkun, @tofu_drifter, @anime_dev, @eurobeat_enjoyer</textarea>
+              <div class="roster-meta">
+                <span>Tip: Gold rings ★ sit right on open cliff edges for x2.5 points!</span>
+              </div>
+
+              <div class="music-upload-box">
+                <div class="music-upload-header">
+                  <span>EUROBEAT TRACK (SUNO / MP3 / WAV)</span>
+                  <span id="music-status" class="music-status">No track loaded</span>
+                </div>
+                <div class="music-upload-actions">
+                  <label for="music-file-input" class="upload-btn">UPLOAD MUSIC</label>
+                  <input id="music-file-input" type="file" accept="audio/*" class="hidden" />
+                  <button id="btn-clear-music" type="button" class="mini-btn hidden">CLEAR</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="menu-leaderboard" class="mini-leaderboard hidden">
+            <h4>LOCAL MT. TIMELINE LEADERBOARD</h4>
+            <ol id="menu-leaderboard-list"></ol>
+          </div>
+        </div>
+      </div>
+
+      <!-- End of Run / Wipeout Report Overlay -->
+      <div id="report-overlay" class="overlay hidden">
+        <div class="report-card">
+          <div id="rep-eyebrow" class="eyebrow">✦ DELIVERY COMPLETE ✦</div>
+          <h2 id="rep-title" class="report-title">ISEKAI REPORT</h2>
+          <p id="rep-subtitle" class="report-subtitle"></p>
+
+          <div class="report-stats">
+            <div class="stat-pill">
+              <div class="label">TOTAL SCORE</div>
+              <div id="rep-score" class="stat-val">0</div>
+            </div>
+            <div class="stat-pill">
+              <div class="label">MOOTS ISEKAI'D</div>
+              <div id="rep-count" class="stat-val">0</div>
+            </div>
+            <div class="stat-pill">
+              <div class="label">MAX COMBO</div>
+              <div id="rep-combo" class="stat-val">x1</div>
+            </div>
+            <div class="stat-pill">
+              <div class="label">TOP SPEED</div>
+              <div id="rep-speed" class="stat-val">0 km/h</div>
+            </div>
+          </div>
+
+          <div class="report-log-wrap">
+            <h4>REINCARNATION MANIFEST</h4>
+            <ul id="rep-log" class="report-log"></ul>
+          </div>
+
+          <div class="report-actions">
+            <button id="btn-share-x" class="x-btn">POST REPORT TO X</button>
+            <button id="btn-copy-report" class="secondary-btn">COPY TEXT</button>
+            <button id="btn-play-again" class="primary-btn">TRY AGAIN [SPACE / R]</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

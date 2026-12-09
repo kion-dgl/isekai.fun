@@ -1,0 +1,507 @@
+import { GameEngine } from '../game/GameEngine';
+import { parseHandlesToMoots } from '../data/mockMoots';
+import { GameMode, IsekaiEvent, RunSummary, StageConfig, TelemetrySnapshot } from '../types';
+
+const LEADERBOARD_KEY = 'truckkun_stages_lb_v3';
+
+interface LeaderboardEntry {
+  score: number;
+  isekaiCount: number;
+  stageLabel: string;
+  stageNumber: number;
+  cleared: boolean;
+  dateIso: string;
+}
+
+export class HudController {
+  private readonly hudEl = document.getElementById('hud')!;
+  private readonly menuEl = document.getElementById('menu-overlay')!;
+  private readonly reportEl = document.getElementById('report-overlay')!;
+  private readonly touchEl = document.getElementById('touch-controls')!;
+  private readonly wipeoutFlashEl = document.getElementById('wipeout-flash')!;
+  private readonly stageBannerEl = document.getElementById('stage-banner')!;
+  private readonly stageBannerTitleEl = document.getElementById('stage-banner-title')!;
+  private readonly stageBannerSubEl = document.getElementById('stage-banner-sub')!;
+
+  private readonly scoreEl = document.getElementById('hud-score')!;
+  private readonly isekaiCountEl = document.getElementById('hud-isekai-count')!;
+  private readonly comboWrapEl = document.getElementById('hud-combo-wrap')!;
+  private readonly comboEl = document.getElementById('hud-combo')!;
+  private readonly comboBarEl = document.getElementById('hud-combo-bar')!;
+  private readonly stagePillEl = document.getElementById('hud-stage-pill')!;
+  private readonly sectorLabelEl = document.getElementById('hud-sector-label')!;
+  private readonly timerEl = document.getElementById('hud-timer')!;
+  private readonly progressFillEl = document.getElementById('hud-progress-fill')!;
+  private readonly progressPctEl = document.getElementById('hud-progress-pct')!;
+
+  private readonly badgeDriftEl = document.getElementById('badge-drift')!;
+  private readonly badgeGutterEl = document.getElementById('badge-gutter')!;
+  private readonly badgeCliffEl = document.getElementById('badge-cliff')!;
+
+  private readonly speedEl = document.getElementById('hud-speed')!;
+  private readonly gearEl = document.getElementById('hud-gear')!;
+  private readonly rpmBarEl = document.getElementById('hud-rpm-bar')!;
+  private readonly driftAngleEl = document.getElementById('hud-drift-angle')!;
+
+  private readonly toastEl = document.getElementById('isekai-toast')!;
+  private readonly toastTitleEl = document.getElementById('toast-title')!;
+  private readonly toastPointsEl = document.getElementById('toast-points')!;
+
+  private readonly mootInput = document.getElementById('moot-input') as HTMLTextAreaElement;
+  private readonly minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
+  private readonly minimapCtx = this.minimapCanvas.getContext('2d')!;
+
+  private readonly menuLbWrap = document.getElementById('menu-leaderboard')!;
+  private readonly menuLbList = document.getElementById('menu-leaderboard-list')!;
+
+  private readonly repEyebrowEl = document.getElementById('rep-eyebrow')!;
+  private readonly repTitleEl = document.getElementById('rep-title')!;
+  private readonly repSubtitleEl = document.getElementById('rep-subtitle')!;
+  private readonly repScoreEl = document.getElementById('rep-score')!;
+  private readonly repCountEl = document.getElementById('rep-count')!;
+  private readonly repComboEl = document.getElementById('rep-combo')!;
+  private readonly repSpeedEl = document.getElementById('rep-speed')!;
+  private readonly repLogEl = document.getElementById('rep-log')!;
+  private readonly musicFileInput = document.getElementById('music-file-input') as HTMLInputElement;
+  private readonly musicStatusEl = document.getElementById('music-status')!;
+  private readonly clearMusicBtn = document.getElementById('btn-clear-music')!;
+
+  private toastTimer = 0;
+  private stageBannerTimer = 0;
+  private lastMode: GameMode = 'downhill';
+  private lastSummary: RunSummary | null = null;
+  private reportOpen = false;
+
+  constructor(private readonly engine: GameEngine) {
+    this.bindButtons();
+    this.bindTouchControls();
+    this.bindMusicUpload();
+    this.renderLeaderboard();
+
+    // Instant QWOP-style 1-key retry when report screen is up!
+    window.addEventListener('keydown', (e) => {
+      if (!this.reportOpen) return;
+      if (e.code === 'KeyR' || e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        this.launch(this.lastMode);
+      }
+    });
+  }
+
+  private bindButtons(): void {
+    document.getElementById('btn-start-arcade')!.addEventListener('click', () => {
+      this.launch('downhill');
+    });
+    document.getElementById('btn-start-free')!.addEventListener('click', () => {
+      this.launch('free');
+    });
+    document.getElementById('btn-play-again')!.addEventListener('click', () => {
+      this.launch(this.lastMode);
+    });
+    document.getElementById('btn-menu')!.addEventListener('click', () => {
+      this.reportOpen = false;
+      this.engine.stopToMenu();
+      this.hudEl.classList.add('hidden');
+      this.reportEl.classList.add('hidden');
+      this.wipeoutFlashEl.classList.add('hidden');
+      this.menuEl.classList.remove('hidden');
+      this.renderLeaderboard();
+    });
+    document.getElementById('btn-reset')!.addEventListener('click', () => {
+      this.engine.resetTruck();
+    });
+
+    const bgmBtn = document.getElementById('btn-bgm')!;
+    bgmBtn.addEventListener('click', () => {
+      const next = !this.engine.music.enabled;
+      this.engine.music.setEnabled(next, this.engine.isRunning());
+      bgmBtn.textContent = next ? 'BGM: ON' : 'BGM: OFF';
+    });
+
+    const muteBtn = document.getElementById('btn-mute')!;
+    muteBtn.addEventListener('click', () => {
+      const next = !this.engine.audio.muted;
+      this.engine.audio.setMuted(next);
+      muteBtn.textContent = next ? 'SFX: OFF' : 'SFX: ON';
+    });
+
+    document.getElementById('btn-share-x')!.addEventListener('click', () => {
+      if (!this.lastSummary) return;
+      const text = this.buildShareText(this.lastSummary);
+      const url = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}`;
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
+
+    const copyBtn = document.getElementById('btn-copy-report')!;
+    copyBtn.addEventListener('click', async () => {
+      if (!this.lastSummary) return;
+      const text = this.buildShareText(this.lastSummary);
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = 'COPIED!';
+        setTimeout(() => {
+          copyBtn.textContent = 'COPY TEXT';
+        }, 1400);
+      } catch {
+        copyBtn.textContent = 'COPY FAILED';
+      }
+    });
+  }
+
+  private bindTouchControls(): void {
+    const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+    if (isTouch) {
+      this.touchEl.classList.remove('hidden');
+    }
+
+    const wire = (id: string, key: 'left' | 'right' | 'gas' | 'drift') => {
+      const btn = document.getElementById(id)!;
+      const down = (e: Event) => {
+        e.preventDefault();
+        this.engine.setTouchControl(key, true);
+        btn.classList.add('pressed');
+      };
+      const up = (e: Event) => {
+        e.preventDefault();
+        this.engine.setTouchControl(key, false);
+        btn.classList.remove('pressed');
+      };
+      btn.addEventListener('pointerdown', down);
+      btn.addEventListener('pointerup', up);
+      btn.addEventListener('pointercancel', up);
+      btn.addEventListener('pointerleave', up);
+    };
+
+    wire('touch-left-btn', 'left');
+    wire('touch-right-btn', 'right');
+    wire('touch-gas-btn', 'gas');
+    wire('touch-drift-btn', 'drift');
+  }
+
+  private bindMusicUpload(): void {
+    const updateStatus = (name: string | null) => {
+      if (name) {
+        const clean = name.length > 26 ? `${name.slice(0, 24)}…` : name;
+        this.musicStatusEl.textContent = `♪ ${clean}`;
+        this.musicStatusEl.classList.add('loaded');
+        this.clearMusicBtn.classList.remove('hidden');
+      } else {
+        this.musicStatusEl.textContent = 'No track loaded';
+        this.musicStatusEl.classList.remove('loaded');
+        this.clearMusicBtn.classList.add('hidden');
+      }
+    };
+
+    void this.engine.music.init(updateStatus);
+
+    this.musicFileInput.addEventListener('change', async () => {
+      const file = this.musicFileInput.files?.[0];
+      if (!file) return;
+      const name = await this.engine.music.uploadFile(file);
+      updateStatus(name);
+      this.musicFileInput.value = '';
+    });
+
+    this.clearMusicBtn.addEventListener('click', async () => {
+      await this.engine.music.clearCustomTrack();
+      updateStatus(null);
+    });
+  }
+
+  public launch(mode: GameMode): void {
+    this.lastMode = mode;
+    this.reportOpen = false;
+    const roster = parseHandlesToMoots(this.mootInput.value);
+    this.menuEl.classList.add('hidden');
+    this.reportEl.classList.add('hidden');
+    this.wipeoutFlashEl.classList.add('hidden');
+    this.stageBannerEl.classList.add('hidden');
+    this.hudEl.classList.remove('hidden');
+    this.toastEl.classList.add('hidden');
+    this.engine.startRun(mode, roster);
+  }
+
+  public quickRestart(): void {
+    this.launch(this.lastMode);
+  }
+
+  public onStageAdvance(stage: StageConfig, timeAddedSec: number, checkpointBonus: number): void {
+    this.stageBannerTitleEl.textContent = stage.stageLabel;
+    this.stageBannerSubEl.textContent = `${stage.stageTitle}  •  +${timeAddedSec}s TIME EXTENDED  •  x${stage.scoreMultiplier.toFixed(1)} SCORE (+${checkpointBonus.toLocaleString()})`;
+    this.stageBannerEl.classList.remove('hidden');
+    this.stageBannerEl.classList.remove('pop');
+    void this.stageBannerEl.offsetWidth;
+    this.stageBannerEl.classList.add('pop');
+    this.stageBannerTimer = 3.1;
+  }
+
+  public onCliffFallStart(): void {
+    this.wipeoutFlashEl.classList.remove('hidden');
+  }
+
+  public onTelemetry(snap: TelemetrySnapshot): void {
+    this.scoreEl.textContent = snap.score.toLocaleString();
+    this.isekaiCountEl.textContent = `${snap.isekaiCount} MOOT${snap.isekaiCount === 1 ? '' : 'S'} ISEKAI'D`;
+    this.stagePillEl.textContent = `${snap.stageLabel} (${snap.stageNumber}/4)`;
+    this.sectorLabelEl.textContent = snap.sectorName;
+    this.timerEl.textContent = snap.mode === 'downhill' ? snap.timeRemaining.toFixed(1) : '∞';
+    this.timerEl.style.color = snap.mode === 'downhill' && snap.timeRemaining < 10 ? '#ff2a55' : '#ffffff';
+
+    const pct = Math.round(snap.progressNorm * 100);
+    this.progressFillEl.style.width = `${pct}%`;
+    this.progressPctEl.textContent = `${pct}%`;
+
+    if (snap.combo > 1) {
+      this.comboWrapEl.classList.remove('hidden');
+      this.comboEl.textContent = `x${snap.combo} COMBO`;
+      this.comboBarEl.style.width = `${Math.round(snap.comboTimerNorm * 100)}%`;
+    } else {
+      this.comboWrapEl.classList.add('hidden');
+    }
+
+    this.badgeDriftEl.classList.toggle('hidden', !snap.isDrifting);
+    this.badgeGutterEl.classList.toggle('hidden', !snap.isGutterHook);
+    this.badgeCliffEl.classList.toggle('hidden', !snap.isCliffDanger);
+    if (!snap.isFalling) {
+      this.wipeoutFlashEl.classList.add('hidden');
+    }
+
+    this.speedEl.textContent = String(snap.speedKmh);
+    this.gearEl.textContent = String(snap.gear);
+    this.rpmBarEl.style.width = `${Math.round(snap.rpmNorm * 100)}%`;
+    this.rpmBarEl.style.background =
+      snap.rpmNorm > 0.85
+        ? 'linear-gradient(90deg, #ffb800, #ff2a55)'
+        : 'linear-gradient(90deg, #00e5ff, #ff2a85)';
+    this.driftAngleEl.textContent = `${snap.slipAngleDeg}°`;
+
+    if (this.toastTimer > 0) {
+      this.toastTimer -= 1 / 60;
+      if (this.toastTimer <= 0) {
+        this.toastEl.classList.add('hidden');
+      }
+    }
+
+    if (this.stageBannerTimer > 0) {
+      this.stageBannerTimer -= 1 / 60;
+      if (this.stageBannerTimer <= 0) {
+        this.stageBannerEl.classList.add('hidden');
+      }
+    }
+
+    this.drawMinimap(snap);
+  }
+
+  public onIsekai(ev: IsekaiEvent): void {
+    this.toastTitleEl.textContent = ev.animeTitle;
+    const tags = [
+      `+${ev.points.toLocaleString()} PTS`,
+      ev.wasWilhelmScream ? '🔊 WILHELM SCREAM!! (5%)' : '',
+      ev.wasCliffEdge ? '★ CLIFF EDGE x2.5!' : '',
+      ev.wasDrifting ? 'DRIFT x1.5' : '',
+      ev.wasGutterHook ? 'GUTTER HOOK x2!' : '',
+    ]
+      .filter(Boolean)
+      .join('  •  ');
+    this.toastPointsEl.textContent = tags;
+    this.toastEl.classList.remove('hidden');
+    this.toastEl.classList.remove('pop');
+    void this.toastEl.offsetWidth;
+    this.toastEl.classList.add('pop');
+    this.toastTimer = 2.4;
+  }
+
+  public onRunComplete(summary: RunSummary): void {
+    this.lastSummary = summary;
+    this.reportOpen = true;
+    this.saveScore(summary);
+
+    this.hudEl.classList.add('hidden');
+    this.wipeoutFlashEl.classList.add('hidden');
+    this.stageBannerEl.classList.add('hidden');
+    this.reportEl.classList.remove('hidden');
+
+    if (summary.outcome === 'cleared') {
+      this.repEyebrowEl.textContent = '🏆 ALL 4 STAGES CLEARED — TOUGE LEGEND 🏆';
+      this.repEyebrowEl.style.color = '#ffd13b';
+      this.repTitleEl.textContent = `FINAL STAGE CONQUERED IN ${summary.timeElapsedSec}s!`;
+      this.repSubtitleEl.textContent = `You actually survived all 4 stages of Mt. Timeline (+10,000 Clear Bonus included!). Screenshot this and flex on your moots!`;
+    } else if (summary.outcome === 'cliff_fall') {
+      this.repEyebrowEl.textContent = `☠ WIPEOUT ON ${summary.stageLabel} (${summary.stageNumber}/4) ☠`;
+      this.repEyebrowEl.style.color = '#ff2a55';
+      this.repTitleEl.textContent = 'TRUCK-KUN GOT ISEKAI\'D!!';
+      this.repSubtitleEl.textContent = `Reached ${summary.stageLabel} (${summary.sectorReached}, ${summary.progressPct}%) in ${summary.timeElapsedSec}s before flying off the cliff! Press SPACE or R to instant-retry.`;
+    } else {
+      this.repEyebrowEl.textContent = `⏱ TIME OVER ON ${summary.stageLabel} (${summary.stageNumber}/4) ⏱`;
+      this.repEyebrowEl.style.color = '#ffd13b';
+      this.repTitleEl.textContent = 'TIMELINE EXPIRED';
+      this.repSubtitleEl.textContent = `Made it to ${summary.stageLabel} (${summary.sectorReached}, ${summary.progressPct}%). Hit the checkpoint portal to extend your time!`;
+    }
+
+    this.repScoreEl.textContent = summary.score.toLocaleString();
+    this.repCountEl.textContent = String(summary.isekaiCount);
+    this.repComboEl.textContent = `x${summary.maxCombo}`;
+    this.repSpeedEl.textContent = `${summary.topSpeedKmh} km/h`;
+
+    this.repLogEl.innerHTML = '';
+    if (summary.events.length === 0) {
+      const li = document.createElement('li');
+      li.textContent = 'Zero moots isekai\'d. Too cautious (or too busy flying off cliffs)!';
+      this.repLogEl.appendChild(li);
+    } else {
+      for (const ev of summary.events.slice(-10).reverse()) {
+        const li = document.createElement('li');
+        const badge = ev.wasCliffEdge ? ' ★CLIFF' : '';
+        li.innerHTML = `<span class="log-handle">${escapeHtml(ev.moot.handle)}${badge}</span> — ${escapeHtml(ev.animeTitle)} <span class="log-pts">+${ev.points.toLocaleString()}</span>`;
+        this.repLogEl.appendChild(li);
+      }
+    }
+  }
+
+  private drawMinimap(snap: TelemetrySnapshot): void {
+    const ctx = this.minimapCtx;
+    const w = this.minimapCanvas.width;
+    const h = this.minimapCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const b = this.engine.track.bounds;
+    const pad = 16;
+    const spanX = Math.max(1, b.maxX - b.minX);
+    const spanZ = Math.max(1, b.maxZ - b.minZ);
+    const scale = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanZ);
+    const offsetX = (w - spanX * scale) * 0.5 - b.minX * scale;
+    const offsetZ = (h - spanZ * scale) * 0.5 - b.minZ * scale;
+
+    const toX = (x: number) => x * scale + offsetX;
+    const toY = (z: number) => z * scale + offsetZ;
+
+    // Open-ended downhill track path
+    const samples = this.engine.track.samples;
+    ctx.beginPath();
+    for (let i = 0; i < samples.length; i += 2) {
+      const c = samples[i].center;
+      if (i === 0) ctx.moveTo(toX(c.x), toY(c.z));
+      else ctx.lineTo(toX(c.x), toY(c.z));
+    }
+    ctx.strokeStyle = 'rgba(0, 229, 255, 0.6)';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Finish portal dot
+    const end = samples[samples.length - 1].center;
+    ctx.fillStyle = '#ff2a85';
+    ctx.beginPath();
+    ctx.arc(toX(end.x), toY(end.z), 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Active moots (gold = cliff cluster!)
+    for (const m of this.engine.moots.getActiveMootPositions()) {
+      ctx.fillStyle = m.color;
+      ctx.beginPath();
+      ctx.arc(toX(m.x), toY(m.z), m.isCliffEdge ? 3.2 : 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Truck-kun arrow
+    const px = toX(snap.truckX);
+    const py = toY(snap.truckZ);
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(Math.atan2(Math.cos(snap.truckHeading), Math.sin(snap.truckHeading)));
+    ctx.fillStyle = '#ff2a85';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(7, 0);
+    ctx.lineTo(-5, -4.5);
+    ctx.lineTo(-3, 0);
+    ctx.lineTo(-5, 4.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private buildShareText(summary: RunSummary): string {
+    const victims = Array.from(new Set(summary.events.map((e) => e.moot.handle))).slice(0, 4);
+    const victimLine = victims.length > 0 ? `Victims: ${victims.join(', ')}\n` : '';
+    const highlight = summary.events[summary.events.length - 1]?.animeTitle;
+    const highlightLine = highlight ? `Latest: "${highlight}"\n` : '';
+
+    if (summary.outcome === 'cleared') {
+      return (
+        `🏆🚚💨 I ACTUALLY BEAT ALL 4 STAGES of TRUCK-KUN: ISEKAI STAGE in ${summary.timeElapsedSec}s and isekai'd ${summary.isekaiCount} moots at ${summary.topSpeedKmh} km/h!\n` +
+        `Score: ${summary.score.toLocaleString()} (Max Combo x${summary.maxCombo})\n` +
+        victimLine +
+        highlightLine +
+        `Play: https://isekai.meme #TruckKun #IsekaiStage`
+      );
+    }
+
+    if (summary.outcome === 'cliff_fall') {
+      return (
+        `🚚💥 Made it to ${summary.stageLabel} (${summary.stageNumber}/4, ${summary.progressPct}%) and isekai'd ${summary.isekaiCount} moots before flying off a cliff at ${summary.topSpeedKmh} km/h!\n` +
+        `Score: ${summary.score.toLocaleString()} (Max Combo x${summary.maxCombo})\n` +
+        victimLine +
+        highlightLine +
+        `Play: https://isekai.meme #TruckKun #IsekaiStage`
+      );
+    }
+
+    return (
+      `🚚⏱ Reached ${summary.stageLabel} (${summary.stageNumber}/4, ${summary.progressPct}%) and isekai'd ${summary.isekaiCount} moots at ${summary.topSpeedKmh} km/h!\n` +
+      `Score: ${summary.score.toLocaleString()} (Max Combo x${summary.maxCombo})\n` +
+      victimLine +
+      highlightLine +
+      `Play: https://isekai.meme #TruckKun #IsekaiStage`
+    );
+  }
+
+  private saveScore(summary: RunSummary): void {
+    if (summary.score <= 0) return;
+    const list = this.loadLeaderboard();
+    list.push({
+      score: summary.score,
+      isekaiCount: summary.isekaiCount,
+      stageLabel: summary.stageLabel,
+      stageNumber: summary.stageNumber,
+      cleared: summary.outcome === 'cleared',
+      dateIso: summary.dateIso,
+    });
+    list.sort((a, b) => b.score - a.score);
+    localStorage.setItem(LEADERBOARD_KEY, JSON.stringify(list.slice(0, 5)));
+  }
+
+  private loadLeaderboard(): LeaderboardEntry[] {
+    try {
+      const raw = localStorage.getItem(LEADERBOARD_KEY);
+      return raw ? (JSON.parse(raw) as LeaderboardEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private renderLeaderboard(): void {
+    const list = this.loadLeaderboard();
+    if (list.length === 0) {
+      this.menuLbWrap.classList.add('hidden');
+      return;
+    }
+    this.menuLbWrap.classList.remove('hidden');
+    this.menuLbList.innerHTML = '';
+    for (const item of list) {
+      const li = document.createElement('li');
+      const stageTag = item.cleared ? '🏆 ALL CLEAR' : `${item.stageLabel} (${item.stageNumber}/4)`;
+      li.innerHTML = `<strong>${item.score.toLocaleString()} PTS</strong><span>${stageTag} • ${item.isekaiCount} moots</span>`;
+      this.menuLbList.appendChild(li);
+    }
+  }
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}

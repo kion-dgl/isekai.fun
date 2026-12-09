@@ -1,0 +1,637 @@
+import * as THREE from 'three';
+import {
+  ControlInput,
+  GameMode,
+  IsekaiEvent,
+  MootProfile,
+  RunOutcome,
+  RunSummary,
+  StageConfig,
+  TelemetrySnapshot,
+} from '../types';
+import { generateIsekaiTitle } from '../data/mockMoots';
+import { getStageConfig, MAX_STAGES } from '../data/stages';
+import { AudioEngine } from './AudioEngine';
+import { DriftPhysics } from './DriftPhysics';
+import { MootManager } from './MootManager';
+import { MusicPlayer } from './MusicPlayer';
+import { TougeTrack } from './Track';
+import { TruckKun } from './TruckKun';
+
+export interface GameCallbacks {
+  onTelemetry: (snap: TelemetrySnapshot) => void;
+  onIsekai: (event: IsekaiEvent) => void;
+  onStageAdvance: (stage: StageConfig, timeAddedSec: number, checkpointBonus: number) => void;
+  onCliffFallStart: () => void;
+  onRunComplete: (summary: RunSummary) => void;
+  onQuickRestartRequest: () => void;
+}
+
+type CameraPreset = 'chase' | 'far' | 'bumper';
+
+export class GameEngine {
+  public readonly renderer: THREE.WebGLRenderer;
+  public readonly scene: THREE.Scene;
+  public readonly camera: THREE.PerspectiveCamera;
+  public track: TougeTrack;
+  public readonly truck: TruckKun;
+  public readonly physics: DriftPhysics;
+  public readonly moots: MootManager;
+  public readonly audio = new AudioEngine();
+  public readonly music = new MusicPlayer();
+
+  private readonly speedlinesCanvas: HTMLCanvasElement;
+  private readonly speedlinesCtx: CanvasRenderingContext2D;
+
+  private keys = new Set<string>();
+  private touchState = { left: false, right: false, gas: false, drift: false };
+
+  private running = false;
+  private mode: GameMode = 'downhill';
+  private stageNumber = 1;
+  private stageConfig: StageConfig = getStageConfig(1);
+  private currentRoster: MootProfile[] = [];
+
+  private timeRemaining = 46;
+  private timeElapsed = 0;
+  private score = 0;
+  private combo = 0;
+  private maxCombo = 1;
+  private comboTimer = 0;
+  private readonly comboDuration = 5.2;
+  private topSpeedKmh = 0;
+  private events: IsekaiEvent[] = [];
+  private wasFalling = false;
+
+  private cameraPreset: CameraPreset = 'chase';
+  private camPosSmooth = new THREE.Vector3(0, 124, 12);
+  private camLookSmooth = new THREE.Vector3(0, 118, -10);
+  private screenShake = 0;
+  private hitStopTimer = 0;
+
+  private lastTime = performance.now();
+  private hornCooldown = 0;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    speedlinesCanvas: HTMLCanvasElement,
+    private readonly callbacks: GameCallbacks
+  ) {
+    this.speedlinesCanvas = speedlinesCanvas;
+    this.speedlinesCtx = speedlinesCanvas.getContext('2d')!;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+
+    this.scene = new THREE.Scene();
+    this.applyStageAtmosphere(this.stageConfig);
+
+    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.25, 1400);
+    this.setupLighting();
+
+    this.track = new TougeTrack(this.stageConfig);
+    this.scene.add(this.track.group);
+
+    this.truck = new TruckKun(this.scene);
+    this.physics = new DriftPhysics(this.track);
+    this.moots = new MootManager(this.scene, this.track);
+
+    this.syncTruckTransform();
+    this.resize();
+    this.bindEvents();
+
+    requestAnimationFrame(this.loop);
+  }
+
+  private applyStageAtmosphere(cfg: StageConfig): void {
+    if (cfg.theme === 'sunset') {
+      this.scene.background = new THREE.Color(0x526b9c);
+      this.scene.fog = new THREE.FogExp2(0xc48b9f, 0.0011);
+    } else if (cfg.theme === 'cyber_dusk') {
+      this.scene.background = new THREE.Color(0x472870);
+      this.scene.fog = new THREE.FogExp2(0x9e4b8a, 0.00115);
+    } else if (cfg.theme === 'neon_storm') {
+      this.scene.background = new THREE.Color(0x21447a);
+      this.scene.fog = new THREE.FogExp2(0x3b6fa3, 0.0011);
+    } else {
+      this.scene.background = new THREE.Color(0x5c1845);
+      this.scene.fog = new THREE.FogExp2(0xb8385a, 0.00115);
+    }
+  }
+
+  private setupLighting(): void {
+    const hemi = new THREE.HemisphereLight(0xbcd8ff, 0x6b5c4f, 1.55);
+    this.scene.add(hemi);
+
+    const sunLight = new THREE.DirectionalLight(0xffe0b2, 2.2);
+    sunLight.position.set(190, 240, 320);
+    this.scene.add(sunLight);
+
+    const rimLight = new THREE.DirectionalLight(0x88c4ff, 0.85);
+    rimLight.position.set(-220, 140, -180);
+    this.scene.add(rimLight);
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('resize', () => this.resize());
+
+    window.addEventListener('keydown', (e) => {
+      if (document.activeElement?.tagName === 'TEXTAREA' || document.activeElement?.tagName === 'INPUT') {
+        return;
+      }
+      const code = e.code;
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+        e.preventDefault();
+      }
+      this.keys.add(code);
+
+      if (this.running) {
+        if (code === 'KeyR') {
+          if (this.mode === 'downhill') {
+            this.callbacks.onQuickRestartRequest();
+          } else {
+            this.physics.resetToTrack(this.physics.state.trackQuery.sample.index);
+          }
+        } else if (code === 'KeyC') {
+          this.cycleCamera();
+        } else if (code === 'KeyH' && this.hornCooldown <= 0) {
+          this.audio.playHorn();
+          this.hornCooldown = 0.32;
+        }
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+    });
+  }
+
+  public setTouchControl(control: 'left' | 'right' | 'gas' | 'drift', pressed: boolean): void {
+    this.touchState[control] = pressed;
+  }
+
+  public cycleCamera(): void {
+    const order: CameraPreset[] = ['chase', 'far', 'bumper'];
+    const idx = order.indexOf(this.cameraPreset);
+    this.cameraPreset = order[(idx + 1) % order.length];
+  }
+
+  public resetTruck(): void {
+    if (this.mode === 'downhill') {
+      this.callbacks.onQuickRestartRequest();
+    } else {
+      this.physics.resetToTrack(this.physics.state.trackQuery.sample.index);
+    }
+  }
+
+  public isRunning(): boolean {
+    return this.running;
+  }
+
+  private loadStage(stageNum: number, carrySpeedMs = 0): void {
+    this.stageNumber = stageNum;
+    this.stageConfig = getStageConfig(stageNum);
+    this.applyStageAtmosphere(this.stageConfig);
+
+    // Swap track geometry cleanly
+    this.scene.remove(this.track.group);
+    this.track = new TougeTrack(this.stageConfig);
+    this.scene.add(this.track.group);
+
+    this.physics.setTrack(this.track, carrySpeedMs);
+    this.moots.setTrack(this.track);
+    this.moots.setRoster(this.currentRoster);
+    this.syncTruckTransform();
+
+    // Snap camera right behind Truck-kun on the new mountain summit!
+    const st = this.physics.state;
+    this.camPosSmooth.set(
+      st.position.x - Math.sin(st.travelYaw) * 9.5,
+      st.position.y + 4.2,
+      st.position.z - Math.cos(st.travelYaw) * 9.5
+    );
+    this.camLookSmooth.copy(st.position);
+  }
+
+  public startRun(mode: GameMode, roster: MootProfile[]): void {
+    this.audio.unlock();
+    this.music.startRunMusic();
+    this.mode = mode;
+    this.currentRoster = roster;
+    this.running = true;
+
+    this.timeElapsed = 0;
+    this.score = 0;
+    this.combo = 0;
+    this.maxCombo = 1;
+    this.comboTimer = 0;
+    this.topSpeedKmh = 0;
+    this.events = [];
+    this.screenShake = 0;
+    this.wasFalling = false;
+
+    this.loadStage(1, 0);
+    this.timeRemaining = this.stageConfig.timeBonusSec;
+  }
+
+  private advanceToNextStage(): void {
+    const nextNum = this.stageNumber + 1;
+    const nextCfg = getStageConfig(nextNum);
+    const carrySpeed = Math.min(28, Math.max(16, this.physics.state.speedMs * 0.65));
+
+    const checkpointBonus = Math.round(2500 * this.stageConfig.scoreMultiplier);
+    this.score += checkpointBonus;
+    this.timeRemaining = Math.min(60, this.timeRemaining + nextCfg.timeBonusSec);
+    // Keep combo alive across the portal!
+    if (this.combo > 0) {
+      this.comboTimer = this.comboDuration;
+    }
+
+    this.audio.playFinishFanfare();
+    this.screenShake = 0.4;
+    this.loadStage(nextNum, carrySpeed);
+    this.callbacks.onStageAdvance(nextCfg, nextCfg.timeBonusSec, checkpointBonus);
+  }
+
+  public stopToMenu(): void {
+    this.running = false;
+    this.audio.updateContinuous(false, 0, 0, 0, false);
+    this.music.stop();
+    this.speedlinesCtx.clearRect(0, 0, this.speedlinesCanvas.width, this.speedlinesCanvas.height);
+  }
+
+  private resize(): void {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    this.speedlinesCanvas.width = w;
+    this.speedlinesCanvas.height = h;
+  }
+
+  private sampleInput(): ControlInput {
+    let throttle = this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchState.gas ? 1 : 0;
+    let brake = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0;
+    let steer = 0;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchState.left) steer -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchState.right) steer += 1;
+    let drift =
+      this.keys.has('Space') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchState.drift;
+    const horn = this.keys.has('KeyH');
+
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pad = pads[0];
+    if (pad) {
+      const lx = Math.abs(pad.axes[0] ?? 0) > 0.14 ? pad.axes[0] : 0;
+      if (lx !== 0) steer = THREE.MathUtils.clamp(lx, -1, 1);
+      if (pad.buttons[7]?.value > 0.1) throttle = Math.max(throttle, pad.buttons[7].value);
+      if (pad.buttons[6]?.value > 0.1) brake = Math.max(brake, pad.buttons[6].value);
+      if (pad.buttons[0]?.pressed || pad.buttons[1]?.pressed) drift = true;
+    }
+
+    return { throttle, brake, steer, drift, horn };
+  }
+
+  private syncTruckTransform(): void {
+    const st = this.physics.state;
+    this.truck.root.position.copy(st.position);
+    this.truck.root.rotation.order = 'YXZ';
+    this.truck.root.rotation.set(st.pitch, st.visualYaw, st.roll);
+  }
+
+  private loop = (now: number): void => {
+    requestAnimationFrame(this.loop);
+    const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+
+    if (this.hornCooldown > 0) this.hornCooldown -= rawDt;
+
+    if (!this.running) {
+      const st = this.physics.state;
+      const yaw = st.travelYaw;
+      this.camera.position.set(
+        st.position.x - Math.sin(yaw) * 9.5 + Math.cos(yaw) * 4.5,
+        st.position.y + 3.8,
+        st.position.z - Math.cos(yaw) * 9.5 - Math.sin(yaw) * 4.5
+      );
+      this.camera.lookAt(
+        st.position.x + Math.sin(yaw) * 6,
+        st.position.y + 1.5,
+        st.position.z + Math.cos(yaw) * 6
+      );
+      this.truck.updateVisuals(rawDt, 0, 0, 0, false, false, false, false);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    let simDt = rawDt;
+    if (this.physics.state.isFalling) {
+      simDt = rawDt * 0.65;
+    } else if (this.hitStopTimer > 0) {
+      simDt = rawDt * 0.22;
+      this.hitStopTimer -= rawDt;
+    }
+
+    const input = this.sampleInput();
+    const st = this.physics.step(simDt, input);
+    this.syncTruckTransform();
+
+    if (st.hitBlockerThisFrame) {
+      this.screenShake = Math.min(0.7, this.screenShake + 0.45);
+      this.audio.playHorn();
+    }
+
+    if (st.isFalling && !this.wasFalling) {
+      this.wasFalling = true;
+      this.screenShake = 0.55;
+      this.audio.playCliffWipeout();
+      this.callbacks.onCliffFallStart();
+    }
+
+    if (st.isFalling) {
+      if (this.mode === 'downhill' && st.fallTimer >= 1.55) {
+        this.finishRun('cliff_fall');
+        return;
+      } else if (this.mode === 'free' && st.fallTimer >= 1.25) {
+        this.wasFalling = false;
+        this.physics.resetToTrack(Math.max(0, st.trackQuery.sample.index - 4));
+      }
+    }
+
+    this.truck.updateVisuals(
+      simDt,
+      st.speedMs,
+      input.steer,
+      st.slipAngle,
+      input.brake > 0,
+      st.isDrifting,
+      st.isGutterHook,
+      st.wallScraping
+    );
+
+    const speedKmh = Math.abs(st.speedMs) * 3.6;
+    if (!st.isFalling && speedKmh > this.topSpeedKmh) this.topSpeedKmh = speedKmh;
+
+    if (st.isDrifting && !st.isFalling && speedKmh > 45) {
+      const cliffRiskMult = st.isCliffDanger ? 1.8 : 1.0;
+      const driftRate =
+        (130 + Math.abs(st.slipAngle) * 440) *
+        (st.isGutterHook ? 2.0 : 1.0) *
+        cliffRiskMult *
+        this.stageConfig.scoreMultiplier;
+      this.score += Math.round(driftRate * simDt * Math.max(1, this.combo));
+      if (this.combo > 0) {
+        this.comboTimer = Math.min(this.comboDuration, this.comboTimer + simDt * 0.65);
+      }
+    }
+
+    if (this.combo > 0) {
+      this.comboTimer -= rawDt;
+      if (this.comboTimer <= 0) {
+        this.combo = 0;
+        this.comboTimer = 0;
+      }
+    }
+
+    this.moots.update(simDt, st.position, st.travelYaw, st.speedMs, st.isFalling, (profile, isCliffEdge) => {
+      this.combo += 1;
+      if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+      this.comboTimer = this.comboDuration;
+
+      const basePts = 1000 + Math.round(speedKmh * 5);
+      const driftMult = st.isDrifting ? 1.5 : 1.0;
+      const gutterMult = st.isGutterHook ? 2.0 : 1.0;
+      const cliffMult = isCliffEdge ? 2.5 : 1.0;
+      const points = Math.round(
+        basePts * driftMult * gutterMult * cliffMult * this.stageConfig.scoreMultiplier * this.combo
+      );
+      this.score += points;
+
+      this.hitStopTimer = 0.04;
+      this.screenShake = Math.min(0.65, this.screenShake + 0.34);
+      this.audio.playIsekaiPortal(this.combo);
+      const wasWilhelmScream = this.audio.playMootScream();
+
+      const ev: IsekaiEvent = {
+        moot: profile,
+        animeTitle: generateIsekaiTitle(profile.handle, speedKmh),
+        points,
+        combo: this.combo,
+        speedKmh: Math.round(speedKmh),
+        stageNumber: this.stageNumber,
+        wasDrifting: st.isDrifting,
+        wasGutterHook: st.isGutterHook,
+        wasCliffEdge: isCliffEdge,
+        wasWilhelmScream,
+        timestamp: performance.now(),
+      };
+      this.events.push(ev);
+      this.callbacks.onIsekai(ev);
+    });
+
+    this.audio.updateContinuous(!st.isFalling, st.rpmNorm, st.speedMs, st.slipAngle, st.isDrifting);
+    this.music.updateDynamic(rawDt, st.isDrifting, st.isGutterHook, st.isFalling, this.stageConfig.musicBaseRate);
+    this.updateCamera(rawDt, speedKmh);
+    this.renderSpeedlines(speedKmh, st.isDrifting, st.isGutterHook, st.isCliffDanger);
+
+    // Checkpoint Portal -> Seamless Stage Transition (Eurobeat never stops!!)
+    if (!st.isFalling) {
+      this.timeElapsed += rawDt;
+
+      if (st.trackQuery.reachedCheckpoint) {
+        if (this.stageNumber >= MAX_STAGES) {
+          if (this.mode === 'downhill') {
+            // BEAT ALL 4 STAGES!! Grand Victory Bonus!
+            this.score += 10000 + Math.round(this.timeRemaining * 150);
+            this.audio.playFinishFanfare();
+            this.finishRun('cleared');
+            return;
+          } else {
+            // Free Drift Practice loops back to Stage 1
+            this.audio.playFinishFanfare();
+            this.loadStage(1, Math.min(24, st.speedMs * 0.6));
+          }
+        } else {
+          this.advanceToNextStage();
+        }
+      } else if (this.mode === 'downhill') {
+        this.timeRemaining = Math.max(0, this.timeRemaining - rawDt);
+        if (this.timeRemaining <= 0) {
+          this.finishRun('timeout');
+          return;
+        }
+      }
+    }
+
+    const latestSt = this.physics.state;
+    this.callbacks.onTelemetry({
+      speedKmh: Math.round(Math.abs(latestSt.speedMs) * 3.6),
+      rpmNorm: latestSt.rpmNorm,
+      gear: latestSt.gear,
+      slipAngleDeg: Math.round(Math.abs(THREE.MathUtils.radToDeg(latestSt.slipAngle))),
+      isDrifting: latestSt.isDrifting,
+      isGutterHook: latestSt.isGutterHook,
+      isCliffDanger: latestSt.isCliffDanger,
+      isFalling: latestSt.isFalling,
+      score: this.score,
+      combo: this.combo,
+      comboTimerNorm: this.combo > 0 ? this.comboTimer / this.comboDuration : 0,
+      isekaiCount: this.events.length,
+      timeRemaining: this.timeRemaining,
+      progressNorm: latestSt.trackQuery.progressNorm,
+      stageNumber: this.stageNumber,
+      stageLabel: this.stageConfig.stageLabel,
+      stageTitle: this.stageConfig.stageTitle,
+      sectorName: latestSt.trackQuery.sample.sector,
+      mode: this.mode,
+      truckTrackIndex: latestSt.trackQuery.sample.index,
+      truckHeading: latestSt.visualYaw,
+      truckX: latestSt.position.x,
+      truckZ: latestSt.position.z,
+    });
+
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  private updateCamera(dt: number, speedKmh: number): void {
+    const st = this.physics.state;
+
+    if (st.isFalling) {
+      this.camLookSmooth.lerp(st.position, Math.min(1, dt * 10));
+      this.camera.position.copy(this.camPosSmooth);
+      this.camera.lookAt(this.camLookSmooth);
+      return;
+    }
+
+    const camYaw = st.travelYaw + st.slipAngle * 0.32;
+    const sinY = Math.sin(camYaw);
+    const cosY = Math.cos(camYaw);
+
+    if (this.cameraPreset === 'bumper') {
+      this.camPosSmooth.set(
+        st.position.x + Math.sin(st.visualYaw) * 1.9,
+        st.position.y + 1.85,
+        st.position.z + Math.cos(st.visualYaw) * 1.9
+      );
+      this.camLookSmooth.set(
+        st.position.x + Math.sin(st.visualYaw) * 24,
+        st.position.y + 1.2,
+        st.position.z + Math.cos(st.visualYaw) * 24
+      );
+    } else {
+      const dist = this.cameraPreset === 'far' ? 12.0 : 8.3;
+      const height = this.cameraPreset === 'far' ? 5.8 : 3.7;
+      const speedPull = THREE.MathUtils.clamp((speedKmh - 70) / 90, 0, 1) * 1.4;
+
+      const desiredPos = new THREE.Vector3(
+        st.position.x - sinY * (dist + speedPull),
+        st.position.y + height,
+        st.position.z - cosY * (dist + speedPull)
+      );
+      const desiredLook = new THREE.Vector3(
+        st.position.x + sinY * 12,
+        st.position.y + 1.2,
+        st.position.z + cosY * 12
+      );
+
+      this.camPosSmooth.lerp(desiredPos, Math.min(1, dt * 8.5));
+      this.camLookSmooth.lerp(desiredLook, Math.min(1, dt * 11));
+    }
+
+    let shakeX = 0;
+    let shakeY = 0;
+    if (this.screenShake > 0.005) {
+      shakeX = (Math.random() - 0.5) * this.screenShake;
+      shakeY = (Math.random() - 0.5) * this.screenShake;
+      this.screenShake = Math.max(0, this.screenShake - dt * 2.2);
+    } else if (st.isGutterHook || st.isCliffDanger) {
+      shakeX = (Math.random() - 0.5) * 0.1;
+      shakeY = (Math.random() - 0.5) * 0.1;
+    }
+
+    this.camera.position.set(
+      this.camPosSmooth.x + shakeX,
+      this.camPosSmooth.y + shakeY,
+      this.camPosSmooth.z
+    );
+    this.camera.lookAt(this.camLookSmooth);
+
+    const targetFov = 62 + THREE.MathUtils.clamp((speedKmh - 40) / 130, 0, 1) * 18 + (st.isGutterHook ? 5 : 0);
+    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, dt * 6);
+    this.camera.updateProjectionMatrix();
+  }
+
+  private renderSpeedlines(
+    speedKmh: number,
+    isDrifting: boolean,
+    isGutterHook: boolean,
+    isCliffDanger: boolean
+  ): void {
+    const ctx = this.speedlinesCtx;
+    const w = this.speedlinesCanvas.width;
+    const h = this.speedlinesCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const intensity =
+      THREE.MathUtils.clamp((speedKmh - 90) / 65, 0, 1) +
+      (isDrifting ? 0.28 : 0) +
+      (isGutterHook ? 0.35 : 0) +
+      (isCliffDanger ? 0.35 : 0);
+    if (intensity <= 0.08) return;
+
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const maxR = Math.hypot(cx, cy);
+    const lineCount = Math.floor(14 + intensity * 26);
+
+    ctx.save();
+    ctx.strokeStyle = isCliffDanger
+      ? `rgba(255, 42, 85, ${Math.min(0.5, intensity * 0.38)})`
+      : isGutterHook
+        ? `rgba(0, 240, 255, ${Math.min(0.45, intensity * 0.35)})`
+        : `rgba(255, 255, 255, ${Math.min(0.3, intensity * 0.22)})`;
+    ctx.lineWidth = isGutterHook || isCliffDanger ? 2.4 : 1.6;
+
+    for (let i = 0; i < lineCount; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const innerR = maxR * (0.58 + Math.random() * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(angle) * innerR, cy + Math.sin(angle) * innerR);
+      ctx.lineTo(cx + Math.cos(angle) * maxR, cy + Math.sin(angle) * maxR);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private finishRun(outcome: RunOutcome): void {
+    this.running = false;
+    this.audio.updateContinuous(false, 0, 0, 0, false);
+    this.music.stop();
+    this.speedlinesCtx.clearRect(0, 0, this.speedlinesCanvas.width, this.speedlinesCanvas.height);
+
+    const st = this.physics.state;
+    this.callbacks.onRunComplete({
+      mode: this.mode,
+      outcome,
+      stageNumber: this.stageNumber,
+      stageLabel: this.stageConfig.stageLabel,
+      sectorReached: st.trackQuery.sample.sector,
+      progressPct: Math.round(st.trackQuery.progressNorm * 100),
+      score: this.score,
+      isekaiCount: this.events.length,
+      maxCombo: this.maxCombo,
+      topSpeedKmh: Math.round(this.topSpeedKmh),
+      timeElapsedSec: Number(this.timeElapsed.toFixed(1)),
+      events: [...this.events],
+      dateIso: new Date().toISOString(),
+    });
+  }
+}
