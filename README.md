@@ -13,16 +13,17 @@ npm run dev -- --host
 - `public/audio/eurobeat.mp3` — bundled default Eurobeat track (players can also upload their own MP3/WAV from the start screen)
 - `public/audio/wilhelm.mp3` — optional real Wilhelm scream audio clip for the 5% rare scream roll (uses formant synth fallback if omitted)
 
-## Deploy to Cloudflare Pages (`isekai.meme`)
+## Deploy to Cloudflare Workers (`isekai.meme`)
 
-### Option 1: GitHub Actions (`.github/workflows/deploy.yml`)
-1. Create a Cloudflare Pages project named `isekai-meme` and attach your custom domain `isekai.meme`.
-2. Add two repository secrets in GitHub (**Settings → Secrets and variables → Actions**):
-   - `CLOUDFLARE_API_TOKEN` (API token with **Cloudflare Pages: Edit** permission)
-   - `CLOUDFLARE_ACCOUNT_ID` (from your Cloudflare dashboard sidebar)
-3. Every push to `main` automatically builds and deploys `dist/` to Cloudflare Pages.
+This project deploys as a Cloudflare Worker with Static Assets via `wrangler.jsonc` and `.github/workflows/deploy.yml`.
 
-### Option 2: Native Cloudflare Pages Git Integration
-1. In Cloudflare Dashboard → **Workers & Pages → Create → Pages → Connect to Git**.
-2. Select `kion-dgl/isekai.fun`, branch `main`, build command `npm run build`, output directory `dist`.
-3. Attach custom domain `isekai.meme` under **Custom domains**.
+### Auto-deploy on Push to `main` (GitHub Actions)
+1. Add two repository secrets in GitHub (**Settings → Secrets and variables → Actions**):
+   - `CLOUDFLARE_API_TOKEN` (Cloudflare API token with **Workers Scripts: Edit** + **Zone / DNS** permissions)
+   - `CLOUDFLARE_ACCOUNT_ID` (`87a8805ab173068072a78d2a18d036a6`)
+2. Every push to `main` builds `dist/` and runs `wrangler deploy` automatically to `https://isekai.meme`.
+
+### Manual CLI Deploy
+```bash
+npm run build && npx wrangler deploy
+```
