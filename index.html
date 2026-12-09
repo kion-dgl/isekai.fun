@@ -259,26 +259,28 @@
             </div>
           </div>
 
-          <!-- Leaderboard Rank Status / Push-to-Login with X CTA -->
+          <!-- Personal Best / Leaderboard Rank Status / Push-to-Login with X CTA -->
+          <div id="pb-banner" class="pb-banner hidden">🔥 NEW PERSONAL BEST! FLEX THIS ON X!</div>
+
           <div id="lb-cta-box" class="lb-cta-box hidden">
             <div id="lb-cta-text" class="lb-cta-text"></div>
             <button id="btn-claim-x" type="button" class="x-btn hidden">𝕏 SIGN IN TO CLAIM SPOT</button>
           </div>
 
-          <!-- Drafted Viral X Post Preview (editable, opens X compose only when clicked) -->
+          <!-- Clear Visual X Post Preview (Tweet Text + Instant Score Card Image!) -->
           <div id="tweet-draft-box" class="tweet-draft-box">
             <div class="tweet-draft-header">
-              <span>𝕏 DRAFTED TWEET</span>
-              <span class="pill">PREVIEW • EDIT BEFORE POSTING</span>
+              <span>𝕏 YOUR POST PREVIEW</span>
+              <span id="copy-card-hint" class="pill">CARD COPIES TO CLIPBOARD → PASTE IN X</span>
             </div>
             <textarea id="tweet-draft-input" rows="3" spellcheck="false"></textarea>
-          </div>
-
-          <!-- Cinematic 5s MP4 Highlight Clip Generator -->
-          <div id="clip-box" class="clip-box">
-            <div class="clip-controls">
-              <button id="btn-render-clip" type="button" class="clip-btn">🎬 RENDER 5s HIGHLIGHT (.MP4)</button>
-              <a id="btn-download-clip" class="clip-dl-btn hidden" download="isekai-meme-highlight.mp4">⬇ DOWNLOAD MP4</a>
+            <div class="score-card-preview-wrap">
+              <img id="score-card-img" class="score-card-img hidden" alt="Your Isekai Stage score card" />
+            </div>
+            <div class="media-tools-row">
+              <a id="btn-download-card" class="mini-link-btn hidden" download="isekai-meme-scorecard.png">⬇ SAVE PNG</a>
+              <button id="btn-render-clip" type="button" class="mini-btn">🎬 5s MP4 CLIP</button>
+              <a id="btn-download-clip" class="mini-link-btn hidden" download="isekai-meme-highlight.mp4">⬇ SAVE MP4</a>
             </div>
             <div id="clip-progress-wrap" class="clip-progress-wrap hidden">
               <div class="clip-progress-track"><div id="clip-progress-fill" class="clip-progress-fill"></div></div>
@@ -288,7 +290,7 @@
           </div>
 
           <div class="report-actions">
-            <button id="btn-share-x" class="x-btn">𝕏 POST DRAFT TO X</button>
+            <button id="btn-share-x" class="x-btn">𝕏 COPY CARD &amp; POST TO X</button>
             <button id="btn-play-again" class="primary-btn">TRY AGAIN [SPACE / R]</button>
           </div>
         </div>

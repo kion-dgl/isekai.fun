@@ -12,6 +12,7 @@ import {
 } from '../api/client';
 import { parseHandlesToMoots } from '../data/mockMoots';
 import { GameEngine } from '../game/GameEngine';
+import { RenderedScoreCard, renderScoreCardPng } from '../game/ScoreCardRenderer';
 import { GameMode, IsekaiEvent, MootProfile, RunSummary, StageConfig, TelemetrySnapshot } from '../types';
 
 const LEADERBOARD_KEY = 'truckkun_stages_lb_v3';
@@ -94,10 +95,15 @@ export class HudController {
   private readonly bdClearMetaEl = document.getElementById('bd-clear-meta')!;
   private readonly bdClearPtsEl = document.getElementById('bd-clear-pts')!;
 
+  private readonly pbBannerEl = document.getElementById('pb-banner')!;
   private readonly lbCtaBoxEl = document.getElementById('lb-cta-box')!;
   private readonly lbCtaTextEl = document.getElementById('lb-cta-text')!;
   private readonly claimXBtn = document.getElementById('btn-claim-x')!;
+  private readonly tweetDraftBoxEl = document.getElementById('tweet-draft-box')!;
   private readonly tweetDraftInput = document.getElementById('tweet-draft-input') as HTMLTextAreaElement;
+  private readonly copyCardHintEl = document.getElementById('copy-card-hint')!;
+  private readonly scoreCardImgEl = document.getElementById('score-card-img') as HTMLImageElement;
+  private readonly downloadCardLink = document.getElementById('btn-download-card') as HTMLAnchorElement;
 
   private readonly renderClipBtn = document.getElementById('btn-render-clip') as HTMLButtonElement;
   private readonly downloadClipLink = document.getElementById('btn-download-clip') as HTMLAnchorElement;
@@ -106,6 +112,9 @@ export class HudController {
   private readonly clipProgressText = document.getElementById('clip-progress-text')!;
   private readonly clipPreviewVideo = document.getElementById('clip-preview') as HTMLVideoElement;
   private lastClipUrl: string | null = null;
+  private lastScoreCard: RenderedScoreCard | null = null;
+  private lastRunIsPB = false;
+  private lastPrevBestScore: number | null = null;
 
   private readonly musicStatusEl = document.getElementById('music-status')!;
 
@@ -319,15 +328,60 @@ export class HudController {
     });
 
     document.getElementById('btn-share-x')!.addEventListener('click', () => {
-      if (!this.lastSummary) return;
-      const text = this.tweetDraftInput.value.trim() || this.buildShareText(this.lastSummary);
-      const url = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}`;
-      window.open(url, '_blank', 'noopener,noreferrer');
+      void this.handleShareToX();
     });
 
     this.renderClipBtn.addEventListener('click', () => {
       void this.handleRenderHighlightClip();
     });
+  }
+
+  private async handleShareToX(): Promise<void> {
+    if (!this.lastSummary) return;
+
+    // Copy the visual Score Card PNG straight to clipboard so user can just Cmd+V / Ctrl+V in X!
+    if (this.lastScoreCard && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({ 'image/png': this.lastScoreCard.blob }),
+        ]);
+        this.copyCardHintEl.textContent = '✓ CARD COPIED! PRESS ⌘V / CTRL+V IN X';
+        this.copyCardHintEl.classList.add('pill-copied');
+      } catch {
+        this.copyCardHintEl.textContent = 'SAVE PNG & ATTACH IN X';
+      }
+    }
+
+    const text = this.tweetDraftInput.value.trim() || this.buildShareText(this.lastSummary);
+    const url = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  private async refreshScoreCardImage(summary: RunSummary): Promise<void> {
+    if (this.lastScoreCard) {
+      URL.revokeObjectURL(this.lastScoreCard.url);
+      this.lastScoreCard = null;
+    }
+
+    try {
+      const card = await renderScoreCardPng({
+        summary,
+        isPersonalBest: this.lastRunIsPB,
+        previousBestScore: this.lastPrevBestScore,
+        playerHandle: this.currentUser?.handle,
+        playerAvatarUrl: this.currentUser?.avatarUrl,
+        globalRank: this.lastRunRank?.rank,
+        totalPlayers: this.lastRunRank?.totalPlayers,
+      });
+      this.lastScoreCard = card;
+      this.scoreCardImgEl.src = card.url;
+      this.scoreCardImgEl.classList.remove('hidden');
+      this.downloadCardLink.href = card.url;
+      this.downloadCardLink.download = `isekai-meme-${summary.outcome}-${summary.score}.png`;
+      this.downloadCardLink.classList.remove('hidden');
+    } catch (err) {
+      console.warn('Score card render skipped:', err);
+    }
   }
 
   private resetClipUi(): void {
@@ -336,11 +390,13 @@ export class HudController {
       this.lastClipUrl = null;
     }
     this.renderClipBtn.disabled = false;
-    this.renderClipBtn.textContent = '🎬 RENDER 5s HIGHLIGHT (.MP4)';
+    this.renderClipBtn.textContent = '🎬 5s MP4 CLIP';
     this.downloadClipLink.classList.add('hidden');
     this.clipProgressWrap.classList.add('hidden');
     this.clipPreviewVideo.classList.add('hidden');
     this.clipPreviewVideo.removeAttribute('src');
+    this.copyCardHintEl.textContent = 'CARD COPIES TO CLIPBOARD → PASTE IN X';
+    this.copyCardHintEl.classList.remove('pill-copied');
   }
 
   private async handleRenderHighlightClip(): Promise<void> {
@@ -541,7 +597,13 @@ export class HudController {
     this.lastSummary = summary;
     this.reportOpen = true;
     this.resetClipUi();
+
+    // Detect local Personal Best BEFORE saving this run!
+    const prevLocalBest = this.loadLocalLeaderboard()[0]?.score ?? null;
+    this.lastPrevBestScore = prevLocalBest;
+    this.lastRunIsPB = summary.score > 0 && (prevLocalBest === null || summary.score > prevLocalBest);
     this.saveLocalScore(summary);
+    this.renderPbHighlight(summary);
 
     this.hudEl.classList.add('hidden');
     this.wipeoutFlashEl.classList.add('hidden');
@@ -601,8 +663,26 @@ export class HudController {
         : 'No checkpoints cleared yet';
     this.bdClearPtsEl.textContent = `+${bd.clearBonus.toLocaleString()}`;
     this.tweetDraftInput.value = this.buildShareText(summary);
+    void this.refreshScoreCardImage(summary);
 
     void this.evaluateLeaderboardForRun(summary);
+  }
+
+  private renderPbHighlight(summary: RunSummary): void {
+    const isClear = summary.outcome === 'cleared';
+    const showHype = this.lastRunIsPB || isClear;
+    this.pbBannerEl.classList.toggle('hidden', !showHype);
+    this.tweetDraftBoxEl.classList.toggle('tweet-draft-hype', showHype);
+
+    if (isClear && this.lastRunIsPB) {
+      this.pbBannerEl.textContent = '🏆 ALL-TIME PERSONAL BEST + 4-STAGE CLEAR!! FLEX THIS ON X!';
+    } else if (this.lastRunIsPB) {
+      const gain =
+        this.lastPrevBestScore !== null ? ` (+${(summary.score - this.lastPrevBestScore).toLocaleString()} PTS)` : '';
+      this.pbBannerEl.textContent = `🔥 NEW PERSONAL BEST${gain}! POST YOUR SCORE CARD TO X!`;
+    } else if (isClear) {
+      this.pbBannerEl.textContent = '✨ GODDESS CLEAR! POST YOUR SCORE CARD TO X!';
+    }
   }
 
   private getRankTierTag(rank: number): string {
@@ -643,8 +723,14 @@ export class HudController {
           this.lbCtaTextEl.textContent = `${tierTag} of ${submitted.totalPlayers} on the Global Leaderboard!`;
         }
 
-        // Refresh drafted viral tweet with exact live rank & rival!
+        if (submitted.isNewBest) {
+          this.lastRunIsPB = true;
+          this.renderPbHighlight(summary);
+        }
+
+        // Refresh drafted viral tweet & visual Score Card PNG with exact live rank & crown!
         this.tweetDraftInput.value = this.buildShareText(summary);
+        void this.refreshScoreCardImage(summary);
       }
       return;
     }
@@ -671,6 +757,7 @@ export class HudController {
     this.claimXBtn.textContent = `𝕏 SIGN IN & CLAIM ${tierTag}`;
     this.lbCtaTextEl.textContent = `${tierTag} OF ${projectedTotal}! Sign in with X to lock your rank, crown & add your moots to the road!`;
     this.tweetDraftInput.value = this.buildShareText(summary);
+    void this.refreshScoreCardImage(summary);
   }
 
   private async refreshLeaderboard(): Promise<void> {
@@ -759,9 +846,11 @@ export class HudController {
         ? `Only ${this.lastRunRank.pointsBehind.toLocaleString()} PTS behind @${this.lastRunRank.rivalHandle} 👀\n`
         : '';
 
+    const pbPrefix = this.lastRunIsPB ? '🔥 NEW PB! ' : '';
+
     if (summary.outcome === 'cleared') {
       return (
-        `🏆✨ CLEARED ALL 4 STAGES & MET THE GODDESS! (${rankTag} • ${summary.grade} Rank)\n` +
+        `${pbPrefix}🏆✨ CLEARED ALL 4 STAGES & MET THE GODDESS! (${rankTag} • ${summary.grade} Rank)\n` +
         victimTagLine +
         `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.timeElapsedSec}s\n` +
         rivalLine +
@@ -770,7 +859,7 @@ export class HudController {
     }
 
     return (
-      `🚚💥 MISSION FAILED on ${summary.stageLabel} (${summary.stageNumber}/4) — ${rankTag}\n` +
+      `${pbPrefix}🚚💥 MISSION FAILED on ${summary.stageLabel} (${summary.stageNumber}/4) — ${rankTag}\n` +
       victimTagLine +
       `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift\n` +
       rivalLine +
