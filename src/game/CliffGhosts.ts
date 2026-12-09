@@ -33,6 +33,7 @@ export class CliffGhosts {
   });
 
   constructor(scene: THREE.Scene) {
+    this.group.visible = false;
     scene.add(this.group);
   }
 
@@ -49,10 +50,13 @@ export class CliffGhosts {
     this.nodes = [];
     this.wipeoutRevealActive = false;
     this.wipeoutTimer = 0;
+    this.group.visible = false;
   }
 
   public setStageMarkers(markers: CliffFallMarker[]): void {
     this.clear();
+    // Stay hidden during normal driving — only reveal Mario Maker-style when YOU fall off!
+    this.group.visible = false;
     // Cap visible markers to keep draw calls silky smooth on mobile
     const capped = markers.slice(0, 32);
     capped.forEach((m, idx) => {
@@ -85,6 +89,7 @@ export class CliffGhosts {
   public triggerWipeoutReveal(fallPos: THREE.Vector3): void {
     this.wipeoutRevealActive = true;
     this.wipeoutTimer = 0;
+    this.group.visible = true;
 
     let echoesSpawned = 0;
     for (const n of this.nodes) {
@@ -104,22 +109,18 @@ export class CliffGhosts {
   }
 
   public update(dt: number, elapsed: number): void {
-    if (this.wipeoutRevealActive) {
-      this.wipeoutTimer += dt;
-    }
+    if (!this.wipeoutRevealActive) return;
+    this.wipeoutTimer += dt;
+
+    // Snappy Mario Maker pop-in scale spring (0 -> 1.38)
+    const intro = Math.min(1, this.wipeoutTimer / 0.18);
+    const spring = intro < 1 ? 0.2 + intro * 1.32 : 1.35 + Math.sin(this.wipeoutTimer * 10) * 0.08;
 
     for (const n of this.nodes) {
       const bob = Math.sin(elapsed * 2.8 + n.phase) * 0.24;
       n.sprite.position.y = n.baseY + bob;
-
-      if (this.wipeoutRevealActive) {
-        const pop = 1.38 + Math.sin(this.wipeoutTimer * 12 + n.phase) * 0.12;
-        n.sprite.scale.set(n.baseScaleX * pop, n.baseScaleY * pop, 1);
-        (n.sprite.material as THREE.SpriteMaterial).opacity = 0.98;
-      } else {
-        n.sprite.scale.set(n.baseScaleX, n.baseScaleY, 1);
-        (n.sprite.material as THREE.SpriteMaterial).opacity = 0.72;
-      }
+      n.sprite.scale.set(n.baseScaleX * spring, n.baseScaleY * spring, 1);
+      (n.sprite.material as THREE.SpriteMaterial).opacity = Math.min(0.98, intro * 1.1);
 
       if (n.echoTruck) {
         n.echoVel.y -= 20 * dt;
