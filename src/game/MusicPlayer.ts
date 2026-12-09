@@ -1,8 +1,10 @@
 /**
- * Multi-Stage Eurobeat BGM player supporting:
- * 1. Bundled per-stage Suno Eurobeat soundtrack (/audio/stage1.mp3 .. stage4.mp3 + /audio/clear.mp3)
- * 2. Optional custom user-uploaded override persisted in IndexedDB
- * 3. Arcade speed-up during drifts & comical tape-stop slowdown on cliff wipeouts!
+ * Continuous Eurobeat Radio BGM player:
+ * - Plays bundled Suno OST tracks continuously across retries, menus, and stages
+ *   so lyrics & choruses always kick in instead of resetting on quick wipeouts!
+ * - Auto-advances to the next track when a song finishes and loops the playlist.
+ * - Supports custom user-uploaded MP3/WAV override (persisted in IndexedDB).
+ * - Still applies dynamic drift hype + cliff wipeout tape-stop (and recovers smoothly on retry!).
  */
 
 const DB_NAME = 'truckkun_music_db_v1';
@@ -14,58 +16,54 @@ interface StoredTrack {
   blob: Blob;
 }
 
-const STAGE_TRACK_META: Record<number, { url: string; label: string }> = {
-  1: { url: '/audio/stage1.mp3', label: 'Truck-Kun Express' },
-  2: { url: '/audio/stage2.mp3', label: 'No Guardrails Tonight' },
-  3: { url: '/audio/stage3.mp3', label: 'Shadowban Drifting' },
-  4: { url: '/audio/stage4.mp3', label: 'Gas Gas Isekai (Final Overdrive)' },
-};
+interface PlaylistTrack {
+  url: string;
+  title: string;
+}
+
+const BUNDLED_PLAYLIST: PlaylistTrack[] = [
+  { url: '/audio/stage1.mp3', title: 'Truck-Kun Express' },
+  { url: '/audio/stage2.mp3', title: 'No Guardrails Tonight' },
+  { url: '/audio/stage3.mp3', title: 'Shadowban Drifting' },
+  { url: '/audio/stage4.mp3', title: 'Gas Gas Isekai' },
+];
 
 export class MusicPlayer {
   private audioEl: HTMLAudioElement | null = null;
   private customUrl: string | null = null;
   private customName: string | null = null;
-  private availableStageUrls = new Map<number, string>();
-  private clearTrackUrl: string | null = null;
+  private playlist: PlaylistTrack[] = [];
+  private playlistIndex = 0;
   private activeUrl: string | null = null;
   private isPlaying = false;
+  private onTrackChangeCb: (() => void) | null = null;
 
   public enabled = true;
   public volume = 0.56;
-  public trackName: string | null = null;
 
-  public async init(onTrackReady?: (name: string | null) => void): Promise<void> {
-    // 1. Discover bundled per-stage Suno tracks in /audio/
-    await Promise.all(
-      [1, 2, 3, 4].map(async (stage) => {
-        const meta = STAGE_TRACK_META[stage];
-        if (await this.checkAudioExists(meta.url)) {
-          this.availableStageUrls.set(stage, meta.url);
-        }
-      })
-    );
-    if (await this.checkAudioExists('/audio/clear.mp3')) {
-      this.clearTrackUrl = '/audio/clear.mp3';
+  public async init(onTrackChange?: () => void): Promise<void> {
+    this.onTrackChangeCb = onTrackChange ?? null;
+
+    // 1. Discover bundled Suno tracks in /audio/
+    const found: PlaylistTrack[] = [];
+    for (const track of BUNDLED_PLAYLIST) {
+      if (await this.checkAudioExists(track.url)) {
+        found.push(track);
+      }
     }
+    this.playlist = found;
 
     // 2. Restore optional custom uploaded track from IndexedDB
     try {
       const saved = await this.loadFromDb();
       if (saved) {
         this.setCustomBlob(saved.blob, saved.name);
-        onTrackReady?.(this.trackName);
-        return;
       }
     } catch {
       // Ignore IndexedDB errors
     }
 
-    if (this.availableStageUrls.size > 0) {
-      this.trackName = `Built-in Suno OST (${this.availableStageUrls.size} tracks)`;
-    } else {
-      this.trackName = null;
-    }
-    onTrackReady?.(this.trackName);
+    this.onTrackChangeCb?.();
   }
 
   private async checkAudioExists(url: string): Promise<boolean> {
@@ -85,27 +83,33 @@ export class MusicPlayer {
     } catch {
       // Non-fatal
     }
+    if (this.isPlaying && this.enabled) {
+      this.ensurePlaying();
+    }
+    this.onTrackChangeCb?.();
     return file.name;
   }
 
   public async clearCustomTrack(): Promise<void> {
-    this.stop();
     if (this.customUrl) {
       URL.revokeObjectURL(this.customUrl);
       this.customUrl = null;
     }
     this.customName = null;
     this.activeUrl = null;
-    this.audioEl = null;
-    this.trackName =
-      this.availableStageUrls.size > 0
-        ? `Built-in Suno OST (${this.availableStageUrls.size} tracks)`
-        : null;
+    if (this.audioEl) {
+      this.audioEl.pause();
+      this.audioEl = null;
+    }
+    if (this.isPlaying && this.enabled && this.playlist.length > 0) {
+      this.ensurePlaying();
+    }
     try {
       await this.deleteFromDb();
     } catch {
       // ignore
     }
+    this.onTrackChangeCb?.();
   }
 
   public hasCustomTrack(): boolean {
@@ -118,94 +122,104 @@ export class MusicPlayer {
     }
     this.customUrl = URL.createObjectURL(blob);
     this.customName = name;
-    this.trackName = name;
   }
 
-  private resolveUrlForStage(stageNumber: number): string | null {
+  private getCurrentUrl(): string | null {
     if (this.customUrl) return this.customUrl;
-    if (this.availableStageUrls.has(stageNumber)) {
-      return this.availableStageUrls.get(stageNumber)!;
-    }
-    // Fallback to highest available stage track (e.g. stage3.mp3 for Stage 4 if stage4.mp3 not yet added)
-    for (let s = stageNumber - 1; s >= 1; s--) {
-      if (this.availableStageUrls.has(s)) {
-        return this.availableStageUrls.get(s)!;
-      }
-    }
-    return this.availableStageUrls.values().next().value ?? null;
+    if (this.playlist.length === 0) return null;
+    return this.playlist[this.playlistIndex % this.playlist.length].url;
   }
 
-  private playUrl(url: string, restartIfSame: boolean, baseRate = 1.0): void {
-    if (!this.enabled) return;
-
-    if (this.audioEl && this.activeUrl === url) {
-      if (restartIfSame) {
-        this.audioEl.currentTime = 0;
-      }
-      this.audioEl.playbackRate = baseRate;
-      this.audioEl.volume = this.volume;
-      this.isPlaying = true;
-      void this.audioEl.play().catch(() => {});
-      return;
-    }
-
+  private bindAudioElement(url: string): HTMLAudioElement {
     if (this.audioEl) {
+      this.audioEl.onended = null;
       this.audioEl.pause();
     }
 
     const el = new Audio(url);
-    el.loop = true;
     el.preload = 'auto';
     el.volume = this.volume;
-    el.playbackRate = baseRate;
+    el.playbackRate = 1.0;
+    // Loop only if custom single file or 1-track playlist; otherwise advance smoothly to next track!
+    el.loop = this.customUrl !== null || this.playlist.length <= 1;
     (el as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = false;
+
+    el.onended = () => {
+      if (!this.enabled || this.customUrl !== null || this.playlist.length <= 1) return;
+      this.playlistIndex = (this.playlistIndex + 1) % this.playlist.length;
+      const nextUrl = this.getCurrentUrl();
+      if (nextUrl) {
+        const nextEl = this.bindAudioElement(nextUrl);
+        this.isPlaying = true;
+        void nextEl.play().catch(() => {});
+        this.onTrackChangeCb?.();
+      }
+    };
 
     this.audioEl = el;
     this.activeUrl = url;
-    this.isPlaying = true;
-    void el.play().catch(() => {});
+    return el;
   }
 
-  public startRunMusic(stageNumber = 1, baseRate = 1.0): void {
-    const url = this.resolveUrlForStage(stageNumber);
-    if (!url) return;
-    this.playUrl(url, true, baseRate);
-  }
-
-  public onStageChange(stageNumber: number, baseRate = 1.0): void {
-    // If the user uploaded a single custom track, keep it pumping continuously without restarting!
-    if (this.customUrl) return;
-    const url = this.resolveUrlForStage(stageNumber);
-    if (!url) return;
-    // Switch seamlessly into the next stage's Suno Eurobeat anthem!
-    this.playUrl(url, false, baseRate);
-  }
-
-  public playClearTheme(): void {
+  /**
+   * Starts the Eurobeat radio if not already playing, or seamlessly keeps
+   * the current song rolling (restoring normal 1.0x speed after a wipeout)!
+   */
+  public ensurePlaying(baseRate = 1.0): void {
     if (!this.enabled) return;
-    if (this.clearTrackUrl) {
-      this.playUrl(this.clearTrackUrl, true, 1.0);
-    } else {
-      this.stop();
+    const url = this.getCurrentUrl();
+    if (!url) return;
+
+    if (!this.audioEl || this.activeUrl !== url) {
+      const el = this.bindAudioElement(url);
+      el.playbackRate = baseRate;
+      this.isPlaying = true;
+      void el.play().catch(() => {});
+      this.onTrackChangeCb?.();
+      return;
+    }
+
+    this.audioEl.playbackRate = baseRate;
+    this.audioEl.volume = this.volume;
+    if (this.audioEl.paused) {
+      this.isPlaying = true;
+      void this.audioEl.play().catch(() => {});
     }
   }
 
-  public stop(): void {
-    this.isPlaying = false;
-    if (this.audioEl) {
-      this.audioEl.pause();
-      this.audioEl.playbackRate = 1.0;
+  /**
+   * Skip to the next Eurobeat track in the playlist on demand.
+   */
+  public nextTrack(): void {
+    if (this.customUrl || this.playlist.length <= 1) return;
+    this.playlistIndex = (this.playlistIndex + 1) % this.playlist.length;
+    const nextUrl = this.getCurrentUrl();
+    if (!nextUrl) return;
+    const el = this.bindAudioElement(nextUrl);
+    if (this.enabled) {
+      this.isPlaying = true;
+      void el.play().catch(() => {});
     }
+    this.onTrackChangeCb?.();
   }
 
-  public setEnabled(enabled: boolean, currentlyInRun: boolean): void {
+  /**
+   * Smoothly restore normal tempo when returning to menus / report screen
+   * while keeping the song playing uninterrupted!
+   */
+  public settleToNormal(): void {
+    if (!this.audioEl || !this.enabled) return;
+    this.audioEl.playbackRate = 1.0;
+    this.audioEl.volume = this.volume * 0.85;
+  }
+
+  public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
       this.audioEl?.pause();
       this.isPlaying = false;
-    } else if (currentlyInRun && this.audioEl) {
-      this.isPlaying = true;
-      void this.audioEl.play().catch(() => {});
+    } else {
+      this.ensurePlaying(1.0);
     }
   }
 
@@ -218,25 +232,33 @@ export class MusicPlayer {
   ): void {
     if (!this.audioEl || !this.isPlaying || !this.enabled) return;
 
+    this.audioEl.volume = this.volume;
     let targetRate = stageBaseRate;
     if (isFalling) {
-      targetRate = 0.3;
+      targetRate = 0.35;
     } else if (isGutterHook) {
       targetRate = stageBaseRate + 0.05;
     } else if (isDrifting) {
       targetRate = stageBaseRate + 0.025;
     }
 
-    const rateLerp = isFalling ? dt * 3.8 : dt * 4.5;
+    const rateLerp = isFalling ? dt * 3.8 : dt * 5.0;
     const nextRate =
       this.audioEl.playbackRate + (targetRate - this.audioEl.playbackRate) * Math.min(1, rateLerp);
-    this.audioEl.playbackRate = Math.max(0.25, Math.min(1.25, nextRate));
+    this.audioEl.playbackRate = Math.max(0.3, Math.min(1.22, nextRate));
+  }
+
+  public getCurrentTrackTitle(): string {
+    if (this.customName) return this.customName;
+    if (this.playlist.length === 0) return 'No track loaded';
+    return this.playlist[this.playlistIndex % this.playlist.length].title;
   }
 
   public getDisplayStatus(): string {
     if (this.customName) return `♪ ${this.customName}`;
-    if (this.availableStageUrls.size > 0) {
-      return `♪ Suno OST (${this.availableStageUrls.size} stages loaded)`;
+    if (this.playlist.length > 0) {
+      const idx = (this.playlistIndex % this.playlist.length) + 1;
+      return `♪ ${idx}/${this.playlist.length}: ${this.getCurrentTrackTitle()}`;
     }
     return 'No track loaded';
   }

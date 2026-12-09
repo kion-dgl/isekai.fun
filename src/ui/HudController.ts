@@ -126,8 +126,16 @@ export class HudController {
     const bgmBtn = document.getElementById('btn-bgm')!;
     bgmBtn.addEventListener('click', () => {
       const next = !this.engine.music.enabled;
-      this.engine.music.setEnabled(next, this.engine.isRunning());
+      this.engine.music.setEnabled(next);
       bgmBtn.textContent = next ? 'BGM: ON' : 'BGM: OFF';
+    });
+
+    document.getElementById('btn-next-bgm')!.addEventListener('click', () => {
+      this.engine.music.nextTrack();
+    });
+
+    document.getElementById('btn-menu-next-bgm')!.addEventListener('click', () => {
+      this.engine.music.nextTrack();
     });
 
     const muteBtn = document.getElementById('btn-mute')!;
@@ -214,6 +222,13 @@ export class HudController {
       await this.engine.music.clearCustomTrack();
       refreshStatus();
     });
+
+    // Kick off continuous Eurobeat radio on the very first tap/click/key on the page!
+    const unlockRadio = () => {
+      this.engine.music.ensurePlaying(1.0);
+    };
+    window.addEventListener('pointerdown', unlockRadio, { once: true });
+    window.addEventListener('keydown', unlockRadio, { once: true });
   }
 
   public launch(mode: GameMode): void {

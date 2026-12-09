@@ -246,7 +246,8 @@ export class GameEngine {
 
     this.loadStage(1, 0);
     this.timeRemaining = this.stageConfig.timeBonusSec;
-    this.music.startRunMusic(1, this.stageConfig.musicBaseRate);
+    // Keep Eurobeat playing continuously without restarting on retries!
+    this.music.ensurePlaying(this.stageConfig.musicBaseRate);
   }
 
   private advanceToNextStage(): void {
@@ -264,7 +265,8 @@ export class GameEngine {
     this.audio.playFinishFanfare();
     this.screenShake = 0.4;
     this.loadStage(nextNum, carrySpeed);
-    this.music.onStageChange(nextNum, nextCfg.musicBaseRate);
+    // Let the current song finish naturally instead of cutting off mid-chorus!
+    this.music.ensurePlaying(nextCfg.musicBaseRate);
     this.callbacks.onStageAdvance(nextCfg, nextCfg.timeBonusSec, checkpointBonus);
   }
 
@@ -275,7 +277,8 @@ export class GameEngine {
   public stopToMenu(): void {
     this.running = false;
     this.audio.updateContinuous(false, 0, 0, 0, false);
-    this.music.stop();
+    // Keep Eurobeat looping on the menu at normal speed instead of stopping!
+    this.music.settleToNormal();
     this.speedlinesCtx.clearRect(0, 0, this.speedlinesCanvas.width, this.speedlinesCanvas.height);
   }
 
@@ -627,11 +630,8 @@ export class GameEngine {
   private finishRun(outcome: RunOutcome): void {
     this.running = false;
     this.audio.updateContinuous(false, 0, 0, 0, false);
-    if (outcome === 'cleared') {
-      this.music.playClearTheme();
-    } else {
-      this.music.stop();
-    }
+    // Recover from cliff tape-stop and let the Eurobeat track keep playing!
+    this.music.settleToNormal();
     this.speedlinesCtx.clearRect(0, 0, this.speedlinesCanvas.width, this.speedlinesCanvas.height);
 
     const st = this.physics.state;
