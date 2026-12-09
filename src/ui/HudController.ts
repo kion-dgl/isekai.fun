@@ -75,7 +75,7 @@ export class HudController {
   private readonly menuLbList = document.getElementById('menu-leaderboard-list')!;
 
   private readonly reportCardEl = document.getElementById('report-card')!;
-  private readonly goddessBannerEl = document.getElementById('goddess-banner')!;
+  private readonly goddessBackdropEl = document.getElementById('goddess-backdrop')!;
   private readonly repStatusStampEl = document.getElementById('rep-status-stamp')!;
   private readonly repEyebrowEl = document.getElementById('rep-eyebrow')!;
   private readonly repTitleEl = document.getElementById('rep-title')!;
@@ -97,6 +97,7 @@ export class HudController {
   private readonly lbCtaBoxEl = document.getElementById('lb-cta-box')!;
   private readonly lbCtaTextEl = document.getElementById('lb-cta-text')!;
   private readonly claimXBtn = document.getElementById('btn-claim-x')!;
+  private readonly tweetDraftInput = document.getElementById('tweet-draft-input') as HTMLTextAreaElement;
 
   private readonly musicStatusEl = document.getElementById('music-status')!;
 
@@ -110,7 +111,12 @@ export class HudController {
   private globalEntries: GlobalLeaderboardEntry[] | null = null;
   private globalTotalPlayers = 0;
   private globalMyEntry: GlobalLeaderboardEntry | null = null;
-  private lastRunRank: { rank: number; totalPlayers: number } | null = null;
+  private lastRunRank: {
+    rank: number;
+    totalPlayers: number;
+    rivalHandle?: string;
+    pointsBehind?: number;
+  } | null = null;
   private activeRoster: MootProfile[] = parseHandlesToMoots(
     '@kingstanky, @truckerchan, @runa, @maxskates, @stepperkun, @tofu_drifter'
   );
@@ -124,6 +130,9 @@ export class HudController {
 
     window.addEventListener('keydown', (e) => {
       if (!this.reportOpen) return;
+      if (document.activeElement?.tagName === 'TEXTAREA' || document.activeElement?.tagName === 'INPUT') {
+        return;
+      }
       if (e.code === 'KeyR' || e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
         this.launch(this.lastMode);
@@ -303,7 +312,7 @@ export class HudController {
 
     document.getElementById('btn-share-x')!.addEventListener('click', () => {
       if (!this.lastSummary) return;
-      const text = this.buildShareText(this.lastSummary);
+      const text = this.tweetDraftInput.value.trim() || this.buildShareText(this.lastSummary);
       const url = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}`;
       window.open(url, '_blank', 'noopener,noreferrer');
     });
@@ -469,7 +478,8 @@ export class HudController {
     this.reportEl.classList.remove('hidden');
 
     const isClear = summary.outcome === 'cleared';
-    this.goddessBannerEl.classList.toggle('hidden', !isClear);
+    this.goddessBackdropEl.classList.toggle('hidden', !isClear);
+    this.reportEl.classList.toggle('overlay-clear', isClear);
     this.reportCardEl.classList.toggle('report-clear', isClear);
     this.reportCardEl.classList.toggle('report-fail', !isClear);
 
@@ -519,8 +529,17 @@ export class HudController {
         ? `${checkpointsHit} checkpoint${checkpointsHit === 1 ? '' : 's'} cleared`
         : 'No checkpoints cleared yet';
     this.bdClearPtsEl.textContent = `+${bd.clearBonus.toLocaleString()}`;
+    this.tweetDraftInput.value = this.buildShareText(summary);
 
     void this.evaluateLeaderboardForRun(summary);
+  }
+
+  private getRankTierTag(rank: number): string {
+    if (rank === 1) return '👑 #1 GLOBAL';
+    if (rank <= 3) return `👑 TOP 3 (#${rank})`;
+    if (rank <= 10) return `🔥 TOP 10 (#${rank})`;
+    if (rank <= 100) return `⚡ TOP 100 (#${rank})`;
+    return `#${rank}`;
   }
 
   private async evaluateLeaderboardForRun(summary: RunSummary): Promise<void> {
@@ -535,17 +554,26 @@ export class HudController {
         this.globalEntries = submitted.entries;
         this.globalTotalPlayers = submitted.totalPlayers;
         this.globalMyEntry = submitted.myEntry;
-        this.lastRunRank = { rank: submitted.rank, totalPlayers: submitted.totalPlayers };
+        this.lastRunRank = {
+          rank: submitted.rank,
+          totalPlayers: submitted.totalPlayers,
+          rivalHandle: submitted.nextRival?.handle,
+          pointsBehind: submitted.nextRival?.pointsBehind,
+        };
 
+        const tierTag = this.getRankTierTag(submitted.rank);
         this.lbCtaBoxEl.classList.remove('hidden');
         if (submitted.rank === 1) {
-          this.lbCtaTextEl.textContent = `👑 #1 OF ${submitted.totalPlayers} ON ISEKAI.MEME!! @${this.currentUser.handle} owns Mt. Timeline!`;
+          this.lbCtaTextEl.textContent = `👑 #1 OF ${submitted.totalPlayers} ON ISEKAI.MEME!! @${this.currentUser.handle} holds the Gold Crown!`;
         } else if (submitted.nextRival) {
-          const prefix = submitted.isNewBest ? '🏆 NEW BEST! ' : '✓ ';
-          this.lbCtaTextEl.textContent = `${prefix}Ranked #${submitted.rank} of ${submitted.totalPlayers} — Only ${submitted.nextRival.pointsBehind.toLocaleString()} PTS behind @${submitted.nextRival.handle} (#${submitted.nextRival.rank})!`;
+          const prefix = submitted.isNewBest ? '🏆 NEW BEST! ' : '';
+          this.lbCtaTextEl.textContent = `${prefix}${tierTag} of ${submitted.totalPlayers} — Only ${submitted.nextRival.pointsBehind.toLocaleString()} PTS behind @${submitted.nextRival.handle} (#${submitted.nextRival.rank})!`;
         } else {
-          this.lbCtaTextEl.textContent = `✓ Ranked #${submitted.rank} of ${submitted.totalPlayers} on the Global Leaderboard!`;
+          this.lbCtaTextEl.textContent = `${tierTag} of ${submitted.totalPlayers} on the Global Leaderboard!`;
         }
+
+        // Refresh drafted viral tweet with exact live rank & rival!
+        this.tweetDraftInput.value = this.buildShareText(summary);
       }
       return;
     }
@@ -558,12 +586,20 @@ export class HudController {
 
     const projectedRank = lb.entries.filter((e) => e.score > summary.score).length + 1;
     const projectedTotal = lb.totalPlayers + 1;
-    this.lastRunRank = { rank: projectedRank, totalPlayers: projectedTotal };
+    const rival = projectedRank > 1 ? lb.entries[projectedRank - 2] : undefined;
+    this.lastRunRank = {
+      rank: projectedRank,
+      totalPlayers: projectedTotal,
+      rivalHandle: rival?.x_handle,
+      pointsBehind: rival ? Math.max(1, rival.score - summary.score) : undefined,
+    };
 
+    const tierTag = this.getRankTierTag(projectedRank);
     this.lbCtaBoxEl.classList.remove('hidden');
     this.claimXBtn.classList.remove('hidden');
-    this.claimXBtn.textContent = `𝕏 SIGN IN & CLAIM #${projectedRank}`;
-    this.lbCtaTextEl.textContent = `🏆 YOU WOULD RANK #${projectedRank} OF ${projectedTotal}! Sign in with X to lock in your rank, PFP & add your moots to the road!`;
+    this.claimXBtn.textContent = `𝕏 SIGN IN & CLAIM ${tierTag}`;
+    this.lbCtaTextEl.textContent = `${tierTag} OF ${projectedTotal}! Sign in with X to lock your rank, crown & add your moots to the road!`;
+    this.tweetDraftInput.value = this.buildShareText(summary);
   }
 
   private async refreshLeaderboard(): Promise<void> {
@@ -637,38 +673,37 @@ export class HudController {
   }
 
   private buildShareText(summary: RunSummary): string {
-    const victims = Array.from(new Set(summary.events.map((e) => e.moot.handle))).slice(0, 4);
-    const victimLine = victims.length > 0 ? `Moots hit: ${victims.join(', ')}\n` : '';
-    const rankLine = this.lastRunRank
-      ? `Global Rank: #${this.lastRunRank.rank} of ${this.lastRunRank.totalPlayers}\n`
-      : '';
+    const victims = Array.from(new Set(summary.events.map((e) => e.moot.handle))).slice(0, 3);
+    const victimTagLine =
+      victims.length > 0
+        ? `Just lovingly isekai'd ${victims.join(' ')} at ${summary.topSpeedKmh} km/h 🚚💨\n`
+        : '';
+
+    const rankTag = this.lastRunRank
+      ? `${this.getRankTierTag(this.lastRunRank.rank)} of ${this.lastRunRank.totalPlayers}`
+      : `Rank ${summary.grade}`;
+
+    const rivalLine =
+      this.lastRunRank?.rivalHandle && this.lastRunRank.pointsBehind
+        ? `Only ${this.lastRunRank.pointsBehind.toLocaleString()} PTS behind @${this.lastRunRank.rivalHandle} 👀\n`
+        : '';
 
     if (summary.outcome === 'cleared') {
       return (
-        `🏆✨ [CLEAR — RANK ${summary.grade}] Met the Isekai Goddess after beating all 4 stages in ${summary.timeElapsedSec}s!\n` +
-        `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift | ${summary.topSpeedKmh} km/h\n` +
-        rankLine +
-        victimLine +
-        `Play: https://isekai.meme #TruckKun #IsekaiStage`
-      );
-    }
-
-    if (summary.outcome === 'cliff_fall') {
-      return (
-        `🚚💥 [FAIL — RANK ${summary.grade}] Flew off a cliff on ${summary.stageLabel} (${summary.stageNumber}/4, ${summary.progressPct}%)!\n` +
-        `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift | ${summary.topSpeedKmh} km/h\n` +
-        rankLine +
-        victimLine +
-        `Play: https://isekai.meme #TruckKun #IsekaiStage`
+        `🏆✨ CLEARED ALL 4 STAGES & MET THE GODDESS! (${rankTag} • ${summary.grade} Rank)\n` +
+        victimTagLine +
+        `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.timeElapsedSec}s\n` +
+        rivalLine +
+        `Beat my score on https://isekai.meme (by @WagieWeeb)`
       );
     }
 
     return (
-      `🚚⏱ [FAIL] Reached ${summary.stageLabel} (${summary.stageNumber}/4, ${summary.progressPct}%) — Rank ${summary.grade}\n` +
-      `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift | ${summary.topSpeedKmh} km/h\n` +
-      rankLine +
-      victimLine +
-      `Play: https://isekai.meme #TruckKun #IsekaiStage`
+      `🚚💥 MISSION FAILED on ${summary.stageLabel} (${summary.stageNumber}/4) — ${rankTag}\n` +
+      victimTagLine +
+      `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift\n` +
+      rivalLine +
+      `Can you survive Final Stage? 👉 https://isekai.meme`
     );
   }
 
@@ -716,23 +751,51 @@ export class HudController {
 
       const renderRow = (item: GlobalLeaderboardEntry, isPinnedMe = false) => {
         const isMe = this.currentUser?.id === item.x_user_id;
+        const tierClass =
+          item.rank <= 3
+            ? ' lb-tier-top3'
+            : item.rank <= 10
+              ? ' lb-tier-top10'
+              : item.rank <= 100
+                ? ' lb-tier-top100'
+                : '';
         const li = document.createElement('li');
-        li.className = `lb-row-global${isMe ? ' lb-row-me' : ''}${isPinnedMe ? ' lb-row-pinned' : ''}`;
+        li.className = `lb-row-global${tierClass}${isMe ? ' lb-row-me' : ''}${isPinnedMe ? ' lb-row-pinned' : ''}`;
         const avatarHtml = item.x_avatar_url
           ? `<img class="lb-avatar" src="/api/avatar?url=${encodeURIComponent(item.x_avatar_url)}" alt="" />`
           : '';
-        const medal =
-          item.rank === 1 ? '🥇' : item.rank === 2 ? '🥈' : item.rank === 3 ? '🥉' : `#${item.rank}`;
+        const crownHtml =
+          item.rank === 1
+            ? '<span class="crown crown-gold" title="#1 Gold Crown">👑</span>'
+            : item.rank === 2
+              ? '<span class="crown crown-silver" title="#2 Silver Crown">👑</span>'
+              : item.rank === 3
+                ? '<span class="crown crown-bronze" title="#3 Bronze Crown">👑</span>'
+                : '';
+        const tierPill =
+          item.rank <= 3
+            ? ''
+            : item.rank <= 10
+              ? '<span class="tier-pill tier-10">TOP 10</span>'
+              : item.rank <= 100
+                ? '<span class="tier-pill tier-100">TOP 100</span>'
+                : '';
         const stageTag = item.outcome === 'cleared' ? '🏆 CLEAR' : `ST${item.stage_number}/4`;
         li.innerHTML =
-          `<div class="lb-user"><span class="lb-rank">${medal}</span>${avatarHtml}<span class="lb-handle">@${escapeHtml(item.x_handle)}</span><span class="lb-grade">${escapeHtml(item.grade)}</span></div>` +
+          `<div class="lb-user"><span class="lb-rank">#${item.rank}</span>${avatarHtml}<span class="lb-handle">@${escapeHtml(item.x_handle)}</span>${crownHtml}${tierPill}<span class="lb-grade">${escapeHtml(item.grade)}</span></div>` +
           `<div class="lb-right"><strong>${item.score.toLocaleString()} PTS</strong><span>${stageTag} • ${item.isekai_count} moots</span></div>`;
         this.menuLbList.appendChild(li);
       };
 
-      for (const item of this.globalEntries) {
+      this.globalEntries.forEach((item, idx) => {
+        if (idx === 10) {
+          const divider = document.createElement('li');
+          divider.className = 'lb-tier-divider';
+          divider.textContent = '— TOP 100 TIER —';
+          this.menuLbList.appendChild(divider);
+        }
         renderRow(item);
-      }
+      });
 
       if (this.globalMyEntry && !this.globalEntries.some((e) => e.x_user_id === this.globalMyEntry!.x_user_id)) {
         renderRow(this.globalMyEntry, true);

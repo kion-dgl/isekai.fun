@@ -186,17 +186,16 @@
         </div>
       </div>
 
-      <!-- End of Run (CLEAR with Goddess / FAIL) Overlay -->
+      <!-- End of Run (CLEAR with full-bleed Goddess backdrop / FAIL) Overlay -->
       <div id="report-overlay" class="overlay hidden">
-        <div id="report-card" class="report-card">
-          <!-- Isekai Goddess Hero Banner (only shown on 4-stage CLEAR!) -->
-          <div id="goddess-banner" class="goddess-banner hidden">
-            <img id="goddess-img" src="/img/goddess.jpg" alt="Isekai Goddess welcoming you" />
-            <div class="goddess-caption">
-              "Magnificent touge drifting! All 4 stages cleared — you've earned your divine reincarnation."
-            </div>
-          </div>
+        <!-- Full-bleed Isekai Goddess backdrop (only shown on 4-stage CLEAR, never cuts off score card!) -->
+        <div id="goddess-backdrop" class="goddess-backdrop hidden">
+          <img id="goddess-img" src="/img/goddess.jpg" alt="Isekai Goddess welcoming you" />
+          <div class="goddess-vignette"></div>
+          <div class="goddess-speech">✦ "Magnificent drifting! All 4 stages cleared — welcome to your next life!" ✦</div>
+        </div>
 
+        <div id="report-card" class="report-card">
           <div class="result-header">
             <div>
               <div id="rep-eyebrow" class="eyebrow">STAGE RESULT</div>
@@ -266,8 +265,17 @@
             <button id="btn-claim-x" type="button" class="x-btn hidden">𝕏 SIGN IN TO CLAIM SPOT</button>
           </div>
 
+          <!-- Drafted Viral X Post Preview (editable, opens X compose only when clicked) -->
+          <div id="tweet-draft-box" class="tweet-draft-box">
+            <div class="tweet-draft-header">
+              <span>𝕏 DRAFTED TWEET</span>
+              <span class="pill">PREVIEW • EDIT BEFORE POSTING</span>
+            </div>
+            <textarea id="tweet-draft-input" rows="3" spellcheck="false"></textarea>
+          </div>
+
           <div class="report-actions">
-            <button id="btn-share-x" class="x-btn">POST TO X</button>
+            <button id="btn-share-x" class="x-btn">𝕏 POST DRAFT TO X</button>
             <button id="btn-play-again" class="primary-btn">TRY AGAIN [SPACE / R]</button>
           </div>
         </div>

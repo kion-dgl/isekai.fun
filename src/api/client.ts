@@ -39,6 +39,8 @@ export interface LeaderboardResponse {
   entries: GlobalLeaderboardEntry[];
   totalPlayers: number;
   myEntry: GlobalLeaderboardEntry | null;
+  cutoffTop10?: number;
+  cutoffTop100?: number;
   cutoffScore: number;
 }
 

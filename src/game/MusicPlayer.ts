@@ -26,6 +26,12 @@ const BUNDLED_PLAYLIST: PlaylistTrack[] = [
   { url: '/audio/stage2.mp3', title: 'No Guardrails Tonight' },
   { url: '/audio/stage3.mp3', title: 'Shadowban Drifting' },
   { url: '/audio/stage4.mp3', title: 'Gas Gas Isekai' },
+  { url: '/audio/track5.mp3', title: 'Gutter Hook Heaven' },
+  { url: '/audio/track6.mp3', title: 'Community Note Drift' },
+  { url: '/audio/track7.mp3', title: 'Shibuya Scramble Run' },
+  { url: '/audio/track8.mp3', title: 'Ratio Overdrive' },
+  { url: '/audio/track9.mp3', title: 'Kei Truck To Another World' },
+  { url: '/audio/track10.mp3', title: 'Timeline Abyss' },
 ];
 
 export class MusicPlayer {

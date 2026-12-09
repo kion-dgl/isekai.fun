@@ -343,7 +343,7 @@ async function buildLeaderboardPayload(db: D1Database, currentUserId: string | n
          FROM best_per_user
          WHERE user_rn = 1
        )
-       SELECT * FROM ordered ORDER BY rank ASC LIMIT 50`
+       SELECT * FROM ordered ORDER BY rank ASC LIMIT 100`
     )
     .all<LeaderboardRow>();
 
@@ -388,7 +388,9 @@ async function buildLeaderboardPayload(db: D1Database, currentUserId: string | n
     entries: results,
     totalPlayers,
     myEntry,
-    cutoffScore: results.length >= 50 ? results[results.length - 1].score : 0,
+    cutoffTop10: results.length >= 10 ? results[9].score : 0,
+    cutoffTop100: results.length >= 100 ? results[99].score : 0,
+    cutoffScore: results.length >= 100 ? results[99].score : 0,
   };
 }
 
