@@ -12,6 +12,7 @@ import {
 } from '../api/client';
 import { parseHandlesToMoots } from '../data/mockMoots';
 import { GameEngine } from '../game/GameEngine';
+import { ClipRenderMode, RenderedClipResult } from '../game/HighlightRecorder';
 import { RenderedScoreCard, renderScoreCardPng } from '../game/ScoreCardRenderer';
 import { GameMode, IsekaiEvent, MootProfile, RunSummary, StageConfig, TelemetrySnapshot } from '../types';
 
@@ -100,21 +101,30 @@ export class HudController {
   private readonly lbCtaTextEl = document.getElementById('lb-cta-text')!;
   private readonly claimXBtn = document.getElementById('btn-claim-x')!;
   private readonly tweetDraftBoxEl = document.getElementById('tweet-draft-box')!;
+  private readonly tweetPreviewTextEl = document.getElementById('tweet-preview-text')!;
   private readonly tweetDraftInput = document.getElementById('tweet-draft-input') as HTMLTextAreaElement;
+  private readonly editTweetBtn = document.getElementById('btn-edit-tweet')!;
   private readonly copyCardHintEl = document.getElementById('copy-card-hint')!;
   private readonly scoreCardImgEl = document.getElementById('score-card-img') as HTMLImageElement;
-  private readonly downloadCardLink = document.getElementById('btn-download-card') as HTMLAnchorElement;
+  private readonly shareXBtn = document.getElementById('btn-share-x')!;
+  private readonly downloadMediaLink = document.getElementById('btn-download-media') as HTMLAnchorElement;
 
-  private readonly renderClipBtn = document.getElementById('btn-render-clip') as HTMLButtonElement;
-  private readonly downloadClipLink = document.getElementById('btn-download-clip') as HTMLAnchorElement;
+  private readonly tabCardBtn = document.getElementById('tab-media-card') as HTMLButtonElement;
+  private readonly tabClipBtn = document.getElementById('tab-media-clip') as HTMLButtonElement;
+  private readonly tabFullBtn = document.getElementById('tab-media-full') as HTMLButtonElement;
   private readonly clipProgressWrap = document.getElementById('clip-progress-wrap')!;
   private readonly clipProgressFill = document.getElementById('clip-progress-fill')!;
   private readonly clipProgressText = document.getElementById('clip-progress-text')!;
   private readonly clipPreviewVideo = document.getElementById('clip-preview') as HTMLVideoElement;
-  private lastClipUrl: string | null = null;
+
+  private activeMediaTab: 'card' | 'highlight' | 'full' = 'card';
+  private renderedClips: Partial<Record<ClipRenderMode, RenderedClipResult>> = {};
   private lastScoreCard: RenderedScoreCard | null = null;
   private lastRunIsPB = false;
   private lastPrevBestScore: number | null = null;
+  private announcementTweetUrl: string | null = null;
+  private isEditingTweet = false;
+  private userEditedTweet = false;
 
   private readonly musicStatusEl = document.getElementById('music-status')!;
 
@@ -214,6 +224,7 @@ export class HudController {
 
     if (me) {
       this.currentUser = me.user;
+      this.announcementTweetUrl = me.configStatus.announcementTweetUrl ?? null;
       this.renderAuthBar(me.configStatus.testingOnly);
 
       if (this.currentUser) {
@@ -329,28 +340,110 @@ export class HudController {
       muteBtn.textContent = next ? 'SFX: OFF' : 'SFX: ON';
     });
 
-    document.getElementById('btn-share-x')!.addEventListener('click', () => {
+    this.shareXBtn.addEventListener('click', () => {
       void this.handleShareToX();
     });
 
-    this.renderClipBtn.addEventListener('click', () => {
-      void this.handleRenderHighlightClip();
+    this.editTweetBtn.addEventListener('click', () => {
+      this.isEditingTweet = !this.isEditingTweet;
+      this.tweetDraftInput.classList.toggle('hidden', !this.isEditingTweet);
+      this.tweetPreviewTextEl.classList.toggle('hidden', this.isEditingTweet);
+      this.editTweetBtn.textContent = this.isEditingTweet ? 'DONE' : 'EDIT TEXT';
+      if (this.isEditingTweet) {
+        this.tweetDraftInput.focus();
+      } else {
+        this.tweetPreviewTextEl.textContent = this.tweetDraftInput.value;
+      }
     });
+
+    this.tweetDraftInput.addEventListener('input', () => {
+      this.userEditedTweet = true;
+      this.tweetPreviewTextEl.textContent = this.tweetDraftInput.value;
+    });
+
+    this.tabCardBtn.addEventListener('click', () => this.selectMediaTab('card'));
+    this.tabClipBtn.addEventListener('click', () => this.selectMediaTab('highlight'));
+    this.tabFullBtn.addEventListener('click', () => this.selectMediaTab('full'));
+  }
+
+  private setTweetText(text: string): void {
+    if (this.userEditedTweet) return;
+    this.tweetDraftInput.value = text;
+    this.tweetPreviewTextEl.textContent = text;
+  }
+
+  private selectMediaTab(tab: 'card' | 'highlight' | 'full'): void {
+    this.activeMediaTab = tab;
+    this.tabCardBtn.classList.toggle('active', tab === 'card');
+    this.tabClipBtn.classList.toggle('active', tab === 'highlight');
+    this.tabFullBtn.classList.toggle('active', tab === 'full');
+
+    if (tab === 'card') {
+      this.clipPreviewVideo.classList.add('hidden');
+      this.clipPreviewVideo.pause();
+      this.clipProgressWrap.classList.add('hidden');
+      if (this.lastScoreCard) {
+        this.scoreCardImgEl.classList.remove('hidden');
+        this.downloadMediaLink.href = this.lastScoreCard.url;
+        this.downloadMediaLink.download = `isekai-meme-${this.lastSummary?.outcome || 'run'}-${this.lastSummary?.score || 0}.png`;
+        this.downloadMediaLink.textContent = '⬇ PNG';
+        this.downloadMediaLink.classList.remove('hidden');
+      }
+      this.shareXBtn.textContent = '𝕏 COPY CARD & POST';
+      this.copyCardHintEl.textContent = 'Copies Score Card image → paste (⌘V / Ctrl+V) in X';
+      return;
+    }
+
+    // Video tab (5s Highlight or Full-Run Proof MP4)
+    this.scoreCardImgEl.classList.add('hidden');
+    const existing = this.renderedClips[tab];
+    if (existing) {
+      this.showRenderedVideo(tab, existing);
+    } else {
+      void this.handleRenderVideo(tab);
+    }
+  }
+
+  private showRenderedVideo(mode: ClipRenderMode, clip: RenderedClipResult): void {
+    this.clipProgressWrap.classList.add('hidden');
+    this.clipPreviewVideo.src = clip.url;
+    this.clipPreviewVideo.classList.remove('hidden');
+    void this.clipPreviewVideo.play().catch(() => {});
+
+    const tag = mode === 'full' ? 'full-run' : 'highlight';
+    this.downloadMediaLink.href = clip.url;
+    this.downloadMediaLink.download = `isekai-meme-${tag}-${this.lastSummary?.score || 0}.${clip.extension}`;
+    this.downloadMediaLink.textContent = `⬇ .${clip.extension.toUpperCase()}`;
+    this.downloadMediaLink.classList.remove('hidden');
+    this.shareXBtn.textContent = `𝕏 SAVE .${clip.extension.toUpperCase()} & POST`;
+    this.copyCardHintEl.textContent =
+      mode === 'full'
+        ? 'Full-run proof video ready — attach the saved MP4 in X!'
+        : '5s highlight ready — attach the saved MP4 in X!';
   }
 
   private async handleShareToX(): Promise<void> {
     if (!this.lastSummary) return;
 
-    // Copy the visual Score Card PNG straight to clipboard so user can just Cmd+V / Ctrl+V in X!
-    if (this.lastScoreCard && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-      try {
-        await navigator.clipboard.write([
-          new ClipboardItem({ 'image/png': this.lastScoreCard.blob }),
-        ]);
-        this.copyCardHintEl.textContent = '✓ CARD COPIED! PRESS ⌘V / CTRL+V IN X';
-        this.copyCardHintEl.classList.add('pill-copied');
-      } catch {
-        this.copyCardHintEl.textContent = 'SAVE PNG & ATTACH IN X';
+    if (this.activeMediaTab === 'card') {
+      if (this.lastScoreCard && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        try {
+          await navigator.clipboard.write([
+            new ClipboardItem({ 'image/png': this.lastScoreCard.blob }),
+          ]);
+          this.copyCardHintEl.textContent = '✓ Card copied! Press ⌘V / Ctrl+V in X to attach it!';
+          this.copyCardHintEl.classList.add('copy-hint-ok');
+        } catch {
+          this.copyCardHintEl.textContent = 'Click ⬇ PNG to save & attach in X';
+        }
+      }
+    } else {
+      // Trigger automatic MP4 download so user can immediately drop it into the X compose box!
+      const clip = this.renderedClips[this.activeMediaTab];
+      if (clip) {
+        this.downloadMediaLink.click();
+        this.copyCardHintEl.textContent = '✓ MP4 saved! Drag it into the X post window!';
+        this.copyCardHintEl.classList.add('copy-hint-ok');
       }
     }
 
@@ -377,38 +470,56 @@ export class HudController {
       });
       this.lastScoreCard = card;
       this.scoreCardImgEl.src = card.url;
-      this.scoreCardImgEl.classList.remove('hidden');
-      this.downloadCardLink.href = card.url;
-      this.downloadCardLink.download = `isekai-meme-${summary.outcome}-${summary.score}.png`;
-      this.downloadCardLink.classList.remove('hidden');
+      if (this.activeMediaTab === 'card') {
+        this.scoreCardImgEl.classList.remove('hidden');
+        this.downloadMediaLink.href = card.url;
+        this.downloadMediaLink.download = `isekai-meme-${summary.outcome}-${summary.score}.png`;
+        this.downloadMediaLink.textContent = '⬇ PNG';
+        this.downloadMediaLink.classList.remove('hidden');
+      }
     } catch (err) {
       console.warn('Score card render skipped:', err);
     }
   }
 
   private resetClipUi(): void {
-    if (this.lastClipUrl) {
-      URL.revokeObjectURL(this.lastClipUrl);
-      this.lastClipUrl = null;
+    for (const key of Object.keys(this.renderedClips) as ClipRenderMode[]) {
+      const c = this.renderedClips[key];
+      if (c) URL.revokeObjectURL(c.url);
     }
-    this.renderClipBtn.disabled = false;
-    this.renderClipBtn.textContent = '🎬 5s MP4 CLIP';
-    this.downloadClipLink.classList.add('hidden');
+    this.renderedClips = {};
+    this.activeMediaTab = 'card';
+    this.isEditingTweet = false;
+    this.userEditedTweet = false;
+    this.tweetDraftInput.classList.add('hidden');
+    this.tweetPreviewTextEl.classList.remove('hidden');
+    this.editTweetBtn.textContent = 'EDIT TEXT';
+
+    this.tabCardBtn.classList.add('active');
+    this.tabClipBtn.classList.remove('active');
+    this.tabFullBtn.classList.remove('active');
+    this.tabClipBtn.disabled = false;
+    this.tabFullBtn.disabled = false;
+
+    this.downloadMediaLink.classList.add('hidden');
     this.clipProgressWrap.classList.add('hidden');
     this.clipPreviewVideo.classList.add('hidden');
     this.clipPreviewVideo.removeAttribute('src');
-    this.copyCardHintEl.textContent = 'CARD COPIES TO CLIPBOARD → PASTE IN X';
-    this.copyCardHintEl.classList.remove('pill-copied');
+    this.shareXBtn.textContent = '𝕏 COPY CARD & POST';
+    this.copyCardHintEl.textContent = 'Copies Score Card image → paste (⌘V / Ctrl+V) in X';
+    this.copyCardHintEl.classList.remove('copy-hint-ok');
   }
 
-  private async handleRenderHighlightClip(): Promise<void> {
+  private async handleRenderVideo(mode: ClipRenderMode): Promise<void> {
     if (!this.lastSummary) return;
-    this.resetClipUi();
-    this.renderClipBtn.disabled = true;
-    this.renderClipBtn.textContent = 'RENDERING CINEMATIC CLIP…';
+    this.tabClipBtn.disabled = true;
+    this.tabFullBtn.disabled = true;
+    this.clipPreviewVideo.classList.add('hidden');
+    this.downloadMediaLink.classList.add('hidden');
     this.clipProgressWrap.classList.remove('hidden');
     this.clipProgressFill.style.width = '5%';
-    this.clipProgressText.textContent = 'Rendering 5%';
+    const label = mode === 'full' ? 'Rendering Full-Run Proof MP4' : 'Rendering 5s Highlight MP4';
+    this.clipProgressText.textContent = `${label}… 5%`;
 
     try {
       const rankCtx = this.lastRunRank
@@ -419,30 +530,21 @@ export class HudController {
           }
         : null;
 
-      const clip = await this.engine.exportHighlightClip(this.lastSummary, rankCtx, (pct) => {
+      const clip = await this.engine.exportHighlightClip(mode, this.lastSummary, rankCtx, (pct) => {
         this.clipProgressFill.style.width = `${pct}%`;
-        this.clipProgressText.textContent = `Rendering ${pct}%`;
+        this.clipProgressText.textContent = `${label}… ${pct}%`;
       });
 
-      this.lastClipUrl = clip.url;
-      this.clipPreviewVideo.src = clip.url;
-      this.clipPreviewVideo.classList.remove('hidden');
-      void this.clipPreviewVideo.play().catch(() => {});
-
-      const fileTag = this.lastSummary.outcome === 'cleared' ? 'clear' : 'fail';
-      this.downloadClipLink.href = clip.url;
-      this.downloadClipLink.download = `isekai-meme-${fileTag}-${this.lastSummary.score}.${clip.extension}`;
-      this.downloadClipLink.textContent = `⬇ DOWNLOAD .${clip.extension.toUpperCase()} FOR X`;
-      this.downloadClipLink.classList.remove('hidden');
-
-      this.renderClipBtn.textContent = '🎬 RE-RENDER CLIP';
-      this.renderClipBtn.disabled = false;
-      this.clipProgressWrap.classList.add('hidden');
+      this.renderedClips[mode] = clip;
+      if (this.activeMediaTab === mode) {
+        this.showRenderedVideo(mode, clip);
+      }
     } catch (err) {
-      console.error('Highlight render error:', err);
-      this.renderClipBtn.textContent = 'CLIP RENDER FAILED — RETRY';
-      this.renderClipBtn.disabled = false;
-      this.clipProgressWrap.classList.add('hidden');
+      console.error('Clip render error:', err);
+      this.clipProgressText.textContent = 'Render failed — try Score Card or retry';
+    } finally {
+      this.tabClipBtn.disabled = false;
+      this.tabFullBtn.disabled = false;
     }
   }
 
@@ -664,7 +766,7 @@ export class HudController {
         ? `${checkpointsHit} checkpoint${checkpointsHit === 1 ? '' : 's'} cleared`
         : 'No checkpoints cleared yet';
     this.bdClearPtsEl.textContent = `+${bd.clearBonus.toLocaleString()}`;
-    this.tweetDraftInput.value = this.buildShareText(summary);
+    this.setTweetText(this.buildShareText(summary));
     void this.refreshScoreCardImage(summary);
 
     void this.evaluateLeaderboardForRun(summary);
@@ -731,7 +833,7 @@ export class HudController {
         }
 
         // Refresh drafted viral tweet & visual Score Card PNG with exact live rank & crown!
-        this.tweetDraftInput.value = this.buildShareText(summary);
+        this.setTweetText(this.buildShareText(summary));
         void this.refreshScoreCardImage(summary);
       }
       return;
@@ -758,7 +860,7 @@ export class HudController {
     this.claimXBtn.classList.remove('hidden');
     this.claimXBtn.textContent = `𝕏 SIGN IN & CLAIM ${tierTag}`;
     this.lbCtaTextEl.textContent = `${tierTag} OF ${projectedTotal}! Sign in with X to lock your rank, crown & add your moots to the road!`;
-    this.tweetDraftInput.value = this.buildShareText(summary);
+    this.setTweetText(this.buildShareText(summary));
     void this.refreshScoreCardImage(summary);
   }
 
@@ -833,40 +935,43 @@ export class HudController {
   }
 
   private buildShareText(summary: RunSummary): string {
-    const victims = Array.from(new Set(summary.events.map((e) => e.moot.handle))).slice(0, 3);
-    const victimTagLine =
-      victims.length > 0
-        ? `Just lovingly isekai'd ${victims.join(' ')} at ${summary.topSpeedKmh} km/h 🚚💨\n`
-        : '';
+    const victims = Array.from(new Set(summary.events.map((e) => e.moot.handle))).slice(0, 2);
+    const scoreStr = summary.score.toLocaleString();
+    const rank = this.lastRunRank?.rank;
+    const rival = this.lastRunRank?.rivalHandle;
+    const behind = this.lastRunRank?.pointsBehind;
 
-    const rankTag = this.lastRunRank
-      ? `${this.getRankTierTag(this.lastRunRank.rank)} of ${this.lastRunRank.totalPlayers}`
-      : `Rank ${summary.grade}`;
+    // Quote-tweet your launch announcement once ANNOUNCEMENT_TWEET_URL is set, otherwise link isekai.meme!
+    const footerLink = this.announcementTweetUrl || 'https://isekai.meme';
+    const victimMention = victims.length > 0 ? victims.join(' ') : '';
 
-    const rivalLine =
-      this.lastRunRank?.rivalHandle && this.lastRunRank.pointsBehind
-        ? `Only ${this.lastRunRank.pointsBehind.toLocaleString()} PTS behind @${this.lastRunRank.rivalHandle} 👀\n`
-        : '';
-
-    const pbPrefix = this.lastRunIsPB ? '🔥 NEW PB! ' : '';
-
-    if (summary.outcome === 'cleared') {
-      return (
-        `${pbPrefix}🏆✨ CLEARED ALL 4 STAGES & MET THE GODDESS! (${rankTag} • ${summary.grade} Rank)\n` +
-        victimTagLine +
-        `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.timeElapsedSec}s\n` +
-        rivalLine +
-        `Beat my score on https://isekai.meme (by @WagieWeeb)`
-      );
+    // 1. Crown #1 Global!
+    if (rank === 1) {
+      const hitLine = victimMention
+        ? `${victimMention} got isekai'd hard on my way to #1 🚚💨`
+        : `just claimed the #1 crown on isekai.meme 🚚💨`;
+      return `👑 #1 on isekai.meme (${scoreStr} PTS) — ${hitLine}\nbet you can't take my crown\n${footerLink}`;
     }
 
-    return (
-      `${pbPrefix}🚚💥 MISSION FAILED on ${summary.stageLabel} (${summary.stageNumber}/4) — ${rankTag}\n` +
-      victimTagLine +
-      `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift\n` +
-      rivalLine +
-      `Can you survive Final Stage? 👉 https://isekai.meme`
-    );
+    // 2. Cleared All 4 Stages (Goddess Clear / S Rank!)
+    if (summary.outcome === 'cleared') {
+      const rankBit = rank && rank <= 10 ? `#${rank} global` : `${summary.grade} rank`;
+      const hitBit = victimMention ? `sorry ${victimMention}, you live in another world now 🚚💨` : `survived every open cliff 🚚💨`;
+      return `✨ beat all 4 stages & met the goddess (${scoreStr} PTS • ${rankBit})\n${hitBit} bet you can't beat this\n${footerLink}`;
+    }
+
+    // 3. New PB or Top 10 close to a rival!
+    if ((this.lastRunIsPB || (rank && rank <= 10)) && rival && behind) {
+      const hitBit = victimMention ? `${victimMention} got sent into orbit` : `hit ${scoreStr} PTS`;
+      return `🔥 ${hitBit} — only ${behind.toLocaleString()} PTS behind @${rival} on isekai.meme 🚚💨\nbet you can't beat my run\n${footerLink}`;
+    }
+
+    // 4. Funny Rage-Bait Fail (sweet, short, friend-bait!)
+    if (victimMention) {
+      return `${victimMention} got isekai'd hard before I flew off ${summary.stageLabel.toLowerCase()} 🚚💥 (${scoreStr} PTS)\nbet you can't clear final stage\n${footerLink}`;
+    }
+
+    return `flew off a cliff on ${summary.stageLabel.toLowerCase()} (${scoreStr} PTS) 🚚💥\nbet you can't beat this\n${footerLink}`;
   }
 
   private saveLocalScore(summary: RunSummary): void {

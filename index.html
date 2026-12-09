@@ -186,9 +186,8 @@
         </div>
       </div>
 
-      <!-- End of Run (CLEAR with full-bleed Goddess backdrop / FAIL) Overlay -->
+      <!-- End of Run (Consistent 2-Column Results + X Post Preview; Goddess full-bleed backdrop on CLEAR) -->
       <div id="report-overlay" class="overlay hidden">
-        <!-- Full-bleed Isekai Goddess backdrop (only shown on 4-stage CLEAR, never cuts off score card!) -->
         <div id="goddess-backdrop" class="goddess-backdrop hidden">
           <img id="goddess-img" src="/img/goddess.jpg" alt="Isekai Goddess welcoming you" />
           <div class="goddess-vignette"></div>
@@ -196,102 +195,119 @@
         </div>
 
         <div id="report-card" class="report-card">
-          <div class="result-header">
-            <div>
-              <div id="rep-eyebrow" class="eyebrow">STAGE RESULT</div>
-              <div class="result-title-row">
-                <span id="rep-status-stamp" class="status-stamp stamp-clear">CLEAR</span>
-                <h2 id="rep-title" class="report-title">ALL 4 STAGES CLEARED!</h2>
+          <div class="report-columns">
+            <!-- LEFT COLUMN: Clear Results & Score Breakdown -->
+            <div class="report-col-results">
+              <div class="result-header">
+                <div>
+                  <div id="rep-eyebrow" class="eyebrow">STAGE RESULT</div>
+                  <div class="result-title-row">
+                    <span id="rep-status-stamp" class="status-stamp stamp-clear">CLEAR</span>
+                    <h2 id="rep-title" class="report-title">ALL 4 STAGES CLEARED!</h2>
+                  </div>
+                  <p id="rep-subtitle" class="report-subtitle"></p>
+                </div>
+                <div class="grade-box">
+                  <div class="label">RANK</div>
+                  <div id="rep-grade" class="grade-val">S</div>
+                </div>
               </div>
-              <p id="rep-subtitle" class="report-subtitle"></p>
-            </div>
-            <div class="grade-box">
-              <div class="label">RANK</div>
-              <div id="rep-grade" class="grade-val">S</div>
-            </div>
-          </div>
 
-          <!-- Itemized Arcade Score Breakdown -->
-          <div class="breakdown-table">
-            <div class="breakdown-row">
-              <div class="bd-left">
-                <div class="bd-name">MOOTS ISEKAI'D</div>
-                <div id="bd-moots-meta" class="bd-meta">0 moots • max x1 combo</div>
+              <div id="pb-banner" class="pb-banner hidden">🔥 NEW PERSONAL BEST!</div>
+
+              <div class="breakdown-table">
+                <div class="breakdown-row">
+                  <div class="bd-left">
+                    <div class="bd-name">MOOTS ISEKAI'D</div>
+                    <div id="bd-moots-meta" class="bd-meta">0 moots • max x1 combo</div>
+                  </div>
+                  <div id="bd-moots-pts" class="bd-pts">+0</div>
+                </div>
+
+                <div class="breakdown-row">
+                  <div class="bd-left">
+                    <div class="bd-name">DRIFT</div>
+                    <div id="bd-drift-meta" class="bd-meta">0.0s drifted • max 0° angle</div>
+                  </div>
+                  <div id="bd-drift-pts" class="bd-pts">+0</div>
+                </div>
+
+                <div class="breakdown-row">
+                  <div class="bd-left">
+                    <div class="bd-name">TOP SPEED</div>
+                    <div id="bd-speed-meta" class="bd-meta">0 km/h × 25</div>
+                  </div>
+                  <div id="bd-speed-pts" class="bd-pts">+0</div>
+                </div>
+
+                <div class="breakdown-row">
+                  <div class="bd-left">
+                    <div class="bd-name">TIME</div>
+                    <div id="bd-time-meta" class="bd-meta">0.0s elapsed</div>
+                  </div>
+                  <div id="bd-time-pts" class="bd-pts">+0</div>
+                </div>
+
+                <div class="breakdown-row">
+                  <div class="bd-left">
+                    <div class="bd-name">STAGE &amp; CLEAR BONUS</div>
+                    <div id="bd-clear-meta" class="bd-meta">Checkpoints &amp; Clear reward</div>
+                  </div>
+                  <div id="bd-clear-pts" class="bd-pts">+0</div>
+                </div>
+
+                <div class="breakdown-total">
+                  <div class="bd-total-label">TOTAL SCORE</div>
+                  <div id="rep-score" class="bd-total-val">0</div>
+                </div>
               </div>
-              <div id="bd-moots-pts" class="bd-pts">+0</div>
-            </div>
 
-            <div class="breakdown-row">
-              <div class="bd-left">
-                <div class="bd-name">DRIFT</div>
-                <div id="bd-drift-meta" class="bd-meta">0.0s drifted • max 0° angle</div>
+              <div id="lb-cta-box" class="lb-cta-box hidden">
+                <div id="lb-cta-text" class="lb-cta-text"></div>
+                <button id="btn-claim-x" type="button" class="x-btn hidden">𝕏 SIGN IN &amp; CLAIM</button>
               </div>
-              <div id="bd-drift-pts" class="bd-pts">+0</div>
+
+              <button id="btn-play-again" class="primary-btn retry-full-btn">
+                <strong>TRY AGAIN [SPACE / R]</strong>
+              </button>
             </div>
 
-            <div class="breakdown-row">
-              <div class="bd-left">
-                <div class="bd-name">TOP SPEED</div>
-                <div id="bd-speed-meta" class="bd-meta">0 km/h × 25</div>
+            <!-- RIGHT COLUMN: Clean X Post Preview & Media Switcher -->
+            <div class="report-col-share">
+              <div id="tweet-draft-box" class="x-preview-card">
+                <div class="x-preview-head">
+                  <span class="x-preview-title">𝕏 POST PREVIEW</span>
+                  <button id="btn-edit-tweet" type="button" class="mini-btn">EDIT TEXT</button>
+                </div>
+
+                <div id="tweet-preview-text" class="x-preview-text"></div>
+                <textarea id="tweet-draft-input" class="hidden" rows="3" spellcheck="false"></textarea>
+
+                <!-- Media Format Tabs -->
+                <div class="media-tabs">
+                  <button id="tab-media-card" type="button" class="media-tab active">🖼 SCORE CARD</button>
+                  <button id="tab-media-clip" type="button" class="media-tab">🎬 5s CLIP</button>
+                  <button id="tab-media-full" type="button" class="media-tab">🎥 FULL RUN</button>
+                </div>
+
+                <!-- Media Preview Frame -->
+                <div class="media-stage">
+                  <img id="score-card-img" class="score-card-img hidden" alt="Your Isekai Stage score card" />
+                  <video id="clip-preview" class="clip-preview hidden" controls loop muted playsinline></video>
+                  <div id="clip-progress-wrap" class="clip-progress-overlay hidden">
+                    <div id="clip-progress-text" class="clip-progress-text">Rendering MP4… 0%</div>
+                    <div class="clip-progress-track"><div id="clip-progress-fill" class="clip-progress-fill"></div></div>
+                  </div>
+                </div>
+
+                <div id="copy-card-hint" class="copy-hint">Copies Score Card image → paste (⌘V / Ctrl+V) in X</div>
+
+                <div class="share-cta-row">
+                  <button id="btn-share-x" class="x-btn share-primary-btn">𝕏 COPY CARD &amp; POST</button>
+                  <a id="btn-download-media" class="mini-link-btn hidden" download="isekai-meme-scorecard.png">⬇ SAVE</a>
+                </div>
               </div>
-              <div id="bd-speed-pts" class="bd-pts">+0</div>
             </div>
-
-            <div class="breakdown-row">
-              <div class="bd-left">
-                <div class="bd-name">TIME</div>
-                <div id="bd-time-meta" class="bd-meta">0.0s elapsed</div>
-              </div>
-              <div id="bd-time-pts" class="bd-pts">+0</div>
-            </div>
-
-            <div class="breakdown-row">
-              <div class="bd-left">
-                <div class="bd-name">STAGE &amp; CLEAR BONUS</div>
-                <div id="bd-clear-meta" class="bd-meta">Checkpoints &amp; Clear reward</div>
-              </div>
-              <div id="bd-clear-pts" class="bd-pts">+0</div>
-            </div>
-
-            <div class="breakdown-total">
-              <div class="bd-total-label">TOTAL SCORE</div>
-              <div id="rep-score" class="bd-total-val">0</div>
-            </div>
-          </div>
-
-          <!-- Personal Best / Leaderboard Rank Status / Push-to-Login with X CTA -->
-          <div id="pb-banner" class="pb-banner hidden">🔥 NEW PERSONAL BEST! FLEX THIS ON X!</div>
-
-          <div id="lb-cta-box" class="lb-cta-box hidden">
-            <div id="lb-cta-text" class="lb-cta-text"></div>
-            <button id="btn-claim-x" type="button" class="x-btn hidden">𝕏 SIGN IN TO CLAIM SPOT</button>
-          </div>
-
-          <!-- Clear Visual X Post Preview (Tweet Text + Instant Score Card Image!) -->
-          <div id="tweet-draft-box" class="tweet-draft-box">
-            <div class="tweet-draft-header">
-              <span>𝕏 YOUR POST PREVIEW</span>
-              <span id="copy-card-hint" class="pill">CARD COPIES TO CLIPBOARD → PASTE IN X</span>
-            </div>
-            <textarea id="tweet-draft-input" rows="3" spellcheck="false"></textarea>
-            <div class="score-card-preview-wrap">
-              <img id="score-card-img" class="score-card-img hidden" alt="Your Isekai Stage score card" />
-            </div>
-            <div class="media-tools-row">
-              <a id="btn-download-card" class="mini-link-btn hidden" download="isekai-meme-scorecard.png">⬇ SAVE PNG</a>
-              <button id="btn-render-clip" type="button" class="mini-btn">🎬 5s MP4 CLIP</button>
-              <a id="btn-download-clip" class="mini-link-btn hidden" download="isekai-meme-highlight.mp4">⬇ SAVE MP4</a>
-            </div>
-            <div id="clip-progress-wrap" class="clip-progress-wrap hidden">
-              <div class="clip-progress-track"><div id="clip-progress-fill" class="clip-progress-fill"></div></div>
-              <span id="clip-progress-text" class="clip-progress-text">Rendering 0%</span>
-            </div>
-            <video id="clip-preview" class="clip-preview hidden" controls loop muted playsinline></video>
-          </div>
-
-          <div class="report-actions">
-            <button id="btn-share-x" class="x-btn">𝕏 COPY CARD &amp; POST TO X</button>
-            <button id="btn-play-again" class="primary-btn">TRY AGAIN [SPACE / R]</button>
           </div>
         </div>
       </div>

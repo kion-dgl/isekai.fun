@@ -14,6 +14,7 @@ export interface MeResponse {
     twitterApiReady: boolean;
     testingOnly: boolean;
     allowedHandles: string[];
+    announcementTweetUrl?: string | null;
   };
 }
 

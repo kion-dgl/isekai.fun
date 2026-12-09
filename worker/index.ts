@@ -32,6 +32,7 @@ export interface Env {
   DB: D1Database;
   ALLOWED_X_HANDLES?: string;
   DEFAULT_SEED_HANDLE?: string;
+  ANNOUNCEMENT_TWEET_URL?: string;
   X_CLIENT_ID?: string;
   X_CLIENT_SECRET?: string;
   SESSION_SECRET?: string;
@@ -102,6 +103,7 @@ async function handleApi(
         twitterApiReady: Boolean(env.TWITTERAPI_IO_KEY),
         testingOnly: allowed !== null,
         allowedHandles: allowed ?? [],
+        announcementTweetUrl: (env.ANNOUNCEMENT_TWEET_URL || '').trim() || null,
       },
     });
   }

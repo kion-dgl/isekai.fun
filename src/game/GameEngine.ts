@@ -14,6 +14,7 @@ import { getStageConfig, MAX_STAGES } from '../data/stages';
 import { AudioEngine } from './AudioEngine';
 import { DriftPhysics } from './DriftPhysics';
 import {
+  ClipRenderMode,
   HighlightRankContext,
   RenderedClipResult,
   renderHighlightClip,
@@ -234,12 +235,6 @@ export class GameEngine {
     this.moots.setRoster(this.currentRoster);
     this.syncTruckTransform();
 
-    // Reset stage replay buffer so replay camera always matches the active 3D stage!
-    this.replayFrames = [];
-    this.replayHits = [];
-    this.replayClock = 0;
-    this.replaySampleAccum = 0;
-
     // Snap camera right behind Truck-kun on the new mountain summit!
     const st = this.physics.state;
     this.camPosSmooth.set(
@@ -269,6 +264,10 @@ export class GameEngine {
     this.events = [];
     this.screenShake = 0;
     this.wasFalling = false;
+    this.replayFrames = [];
+    this.replayHits = [];
+    this.replayClock = 0;
+    this.replaySampleAccum = 0;
 
     this.loadStage(1, 0);
     this.timeRemaining = this.stageConfig.timeBonusSec;
@@ -393,6 +392,7 @@ export class GameEngine {
       this.replaySampleAccum = 0;
       this.replayFrames.push({
         t: this.replayClock,
+        stageNumber: this.stageNumber,
         x: st.position.x,
         y: st.position.y,
         z: st.position.z,
@@ -407,7 +407,7 @@ export class GameEngine {
         isFalling: st.isFalling,
         steer: input.steer,
       });
-      if (this.replayFrames.length > 1800) {
+      if (this.replayFrames.length > 6000) {
         this.replayFrames.shift();
       }
     }
@@ -485,6 +485,7 @@ export class GameEngine {
 
         this.replayHits.push({
           t: this.replayClock,
+          stageNumber: this.stageNumber,
           x: hitPos.x,
           y: hitPos.y,
           z: hitPos.z,
@@ -701,17 +702,37 @@ export class GameEngine {
   }
 
   public async exportHighlightClip(
+    mode: ClipRenderMode,
     summary: RunSummary,
     rankCtx: HighlightRankContext | null,
     onProgress?: (pct: number) => void
   ): Promise<RenderedClipResult> {
     this.isRenderingHighlight = true;
+    const savedStageNum = this.stageNumber;
+    const replayTrackCache = new Map<number, TougeTrack>([[savedStageNum, this.track]]);
+
+    const switchReplayStage = (targetStage: number) => {
+      const cfg = getStageConfig(targetStage);
+      this.applyStageAtmosphere(cfg);
+      this.scene.remove(this.track.group);
+      let cached = replayTrackCache.get(targetStage);
+      if (!cached) {
+        cached = new TougeTrack(cfg);
+        replayTrackCache.set(targetStage, cached);
+      }
+      this.track = cached;
+      this.scene.add(this.track.group);
+    };
+
     try {
       return await renderHighlightClip({
+        mode,
         renderer: this.renderer,
         scene: this.scene,
         truck: this.truck,
         liveMootsGroup: this.moots.group,
+        currentStageNumber: savedStageNum,
+        switchReplayStage,
         frames: this.replayFrames,
         hits: this.replayHits,
         summary,
