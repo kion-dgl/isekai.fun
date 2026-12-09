@@ -18,6 +18,7 @@ export interface MeResponse {
 }
 
 export interface GlobalLeaderboardEntry {
+  rank: number;
   x_user_id: string;
   x_handle: string;
   x_display_name: string;
@@ -36,15 +37,23 @@ export interface GlobalLeaderboardEntry {
 
 export interface LeaderboardResponse {
   entries: GlobalLeaderboardEntry[];
+  totalPlayers: number;
+  myEntry: GlobalLeaderboardEntry | null;
   cutoffScore: number;
 }
 
-export interface SubmitScoreResponse {
+export interface NextRivalInfo {
+  handle: string;
+  rank: number;
+  score: number;
+  pointsBehind: number;
+}
+
+export interface SubmitScoreResponse extends LeaderboardResponse {
   ok: boolean;
   rank: number;
   isNewBest: boolean;
-  entries: GlobalLeaderboardEntry[];
-  cutoffScore: number;
+  nextRival: NextRivalInfo | null;
 }
 
 export interface FetchMootsResponse {
@@ -52,6 +61,13 @@ export interface FetchMootsResponse {
   source: 'cache' | 'twitterapi';
   isMutuals: boolean;
   moots: MootProfile[];
+  totalPoolCount?: number;
+}
+
+export interface DefaultMootsResponse {
+  moots: MootProfile[];
+  totalPoolCount: number;
+  seedHandle: string;
 }
 
 const PENDING_RUN_KEY = 'isekai_pending_leaderboard_run_v1';
@@ -86,6 +102,7 @@ export async function fetchGlobalLeaderboard(): Promise<LeaderboardResponse | nu
 
 export async function submitGlobalScore(summary: RunSummary): Promise<SubmitScoreResponse | null> {
   try {
+    const hitHandles = summary.events.map((e) => e.moot.handle);
     const res = await fetch('/api/leaderboard', {
       method: 'POST',
       credentials: 'same-origin',
@@ -100,10 +117,21 @@ export async function submitGlobalScore(summary: RunSummary): Promise<SubmitScor
         topSpeedKmh: summary.topSpeedKmh,
         driftSeconds: summary.driftSeconds,
         timeElapsedSec: summary.timeElapsedSec,
+        hitHandles,
       }),
     });
     if (!res.ok) return null;
     return (await res.json()) as SubmitScoreResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchDefaultMootsPool(): Promise<DefaultMootsResponse | null> {
+  try {
+    const res = await fetch('/api/moots/default', { credentials: 'same-origin' });
+    if (!res.ok) return null;
+    return (await res.json()) as DefaultMootsResponse;
   } catch {
     return null;
   }

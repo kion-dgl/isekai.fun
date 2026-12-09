@@ -1,5 +1,6 @@
 import {
   consumePendingRun,
+  fetchDefaultMootsPool,
   fetchGlobalLeaderboard,
   fetchMe,
   fetchMootsFromApi,
@@ -114,7 +115,10 @@ export class HudController {
 
   private currentUser: SessionUser | null = null;
   private globalEntries: GlobalLeaderboardEntry[] | null = null;
-  // Preserve rich avatarUrls fetched from twitterapi.io keyed by lowercase @handle
+  private globalTotalPlayers = 0;
+  private globalMyEntry: GlobalLeaderboardEntry | null = null;
+  private lastRunRank: { rank: number; totalPlayers: number } | null = null;
+  // Preserve rich avatarUrls fetched from twitterapi.io / community pool keyed by lowercase @handle
   private fetchedMootMap = new Map<string, MootProfile>();
 
   constructor(private readonly engine: GameEngine) {
@@ -168,31 +172,47 @@ export class HudController {
   }
 
   private async initOnlineState(): Promise<void> {
-    const [me, lb] = await Promise.all([fetchMe(), fetchGlobalLeaderboard()]);
+    const [me, lb, defaultPool] = await Promise.all([
+      fetchMe(),
+      fetchGlobalLeaderboard(),
+      fetchDefaultMootsPool(),
+    ]);
 
     if (lb) {
       this.globalEntries = lb.entries;
+      this.globalTotalPlayers = lb.totalPlayers;
+      this.globalMyEntry = lb.myEntry;
+    }
+
+    // Load growing Community Moot Pool (seeded with @WagieWeeb's real moots + PFPs!) as the default!
+    if (defaultPool && defaultPool.moots.length > 0) {
+      for (const m of defaultPool.moots) {
+        this.fetchedMootMap.set(m.handle.toLowerCase(), m);
+      }
+      this.mootInput.value = defaultPool.moots.map((m) => m.handle).join(', ');
+      this.rosterSourcePillEl.textContent = `COMMUNITY POOL (${defaultPool.totalPoolCount})`;
+      this.mootFetchStatusEl.textContent = `Loaded ${defaultPool.moots.length} real X accounts + PFPs from the growing community pool!`;
     }
 
     if (me) {
       this.currentUser = me.user;
       this.renderAuthBar(me.configStatus.testingOnly);
 
-      // If the user just logged in after qualifying for the leaderboard, auto-submit their stashed run!
       if (this.currentUser) {
         const pending = consumePendingRun();
         if (pending) {
           const submitted = await submitGlobalScore(pending);
           if (submitted?.ok) {
             this.globalEntries = submitted.entries;
+            this.globalTotalPlayers = submitted.totalPlayers;
+            this.globalMyEntry = submitted.myEntry;
             this.showAuthNotice(
-              `🏆 Locked in @${this.currentUser.handle} at #${submitted.rank} on the Global Leaderboard (${pending.score.toLocaleString()} PTS)!`,
+              `🏆 Locked in @${this.currentUser.handle} at #${submitted.rank} of ${submitted.totalPlayers} on the Global Leaderboard (${pending.score.toLocaleString()} PTS)!`,
               'ok'
             );
           }
         }
 
-        // Auto-populate their real X moots if twitterapi.io is configured!
         this.mootFetchInput.value = `@${this.currentUser.handle}`;
         if (me.configStatus.twitterApiReady) {
           void this.loadMootsForHandle(this.currentUser.handle);
@@ -341,8 +361,9 @@ export class HudController {
     }
 
     this.mootInput.value = moots.map((m) => m.handle).join(', ');
+    const poolCountNote = res.data.totalPoolCount ? ` • Pool: ${res.data.totalPoolCount}` : '';
     this.rosterSourcePillEl.textContent = isMutuals ? 'REAL X MOOTS' : 'REAL X FOLLOWINGS';
-    this.mootFetchStatusEl.textContent = `Loaded ${moots.length} real ${isMutuals ? 'moots' : 'followings'} + PFPs for @${targetHandle} (${source})!`;
+    this.mootFetchStatusEl.textContent = `Loaded ${moots.length} real ${isMutuals ? 'moots' : 'followings'} + PFPs for @${targetHandle} (${source}${poolCountNote})!`;
   }
 
   private bindTouchControls(): void {
@@ -586,38 +607,52 @@ export class HudController {
   private async evaluateLeaderboardForRun(summary: RunSummary): Promise<void> {
     this.lbCtaBoxEl.classList.add('hidden');
     this.claimXBtn.classList.add('hidden');
+    this.lastRunRank = null;
     if (summary.score <= 0) return;
 
     if (this.currentUser) {
       const submitted = await submitGlobalScore(summary);
       if (submitted?.ok) {
         this.globalEntries = submitted.entries;
+        this.globalTotalPlayers = submitted.totalPlayers;
+        this.globalMyEntry = submitted.myEntry;
+        this.lastRunRank = { rank: submitted.rank, totalPlayers: submitted.totalPlayers };
+
         this.lbCtaBoxEl.classList.remove('hidden');
-        this.lbCtaTextEl.textContent = submitted.isNewBest
-          ? `🏆 NEW PERSONAL BEST! @${this.currentUser.handle} is ranked #${submitted.rank} on the Global Leaderboard!`
-          : `✓ Score recorded for @${this.currentUser.handle} (Global Rank #${submitted.rank})`;
+        if (submitted.rank === 1) {
+          this.lbCtaTextEl.textContent = `👑 #1 OF ${submitted.totalPlayers} ON ISEKAI.MEME!! @${this.currentUser.handle} owns Mt. Timeline!`;
+        } else if (submitted.nextRival) {
+          const prefix = submitted.isNewBest ? '🏆 NEW BEST! ' : '✓ ';
+          this.lbCtaTextEl.textContent = `${prefix}Ranked #${submitted.rank} of ${submitted.totalPlayers} — Only ${submitted.nextRival.pointsBehind.toLocaleString()} PTS behind @${submitted.nextRival.handle} (#${submitted.nextRival.rank})!`;
+        } else {
+          this.lbCtaTextEl.textContent = `✓ Ranked #${submitted.rank} of ${submitted.totalPlayers} on the Global Leaderboard!`;
+        }
       }
       return;
     }
 
-    // Refresh latest global leaderboard so we know if this guest run qualifies for Top 20!
     const lb = await fetchGlobalLeaderboard();
     if (!lb) return;
     this.globalEntries = lb.entries;
+    this.globalTotalPlayers = lb.totalPlayers;
+    this.globalMyEntry = lb.myEntry;
 
-    const qualifies = lb.entries.length < 20 || summary.score > lb.cutoffScore;
-    if (qualifies) {
-      const projectedRank = lb.entries.filter((e) => e.score > summary.score).length + 1;
-      this.lbCtaBoxEl.classList.remove('hidden');
-      this.claimXBtn.classList.remove('hidden');
-      this.lbCtaTextEl.textContent = `🏆 YOU MADE THE GLOBAL LEADERBOARD (#${projectedRank})! Sign in with X to lock in your score & profile pic!`;
-    }
+    const projectedRank = lb.entries.filter((e) => e.score > summary.score).length + 1;
+    const projectedTotal = lb.totalPlayers + 1;
+    this.lastRunRank = { rank: projectedRank, totalPlayers: projectedTotal };
+
+    this.lbCtaBoxEl.classList.remove('hidden');
+    this.claimXBtn.classList.remove('hidden');
+    this.claimXBtn.textContent = `𝕏 SIGN IN & CLAIM #${projectedRank}`;
+    this.lbCtaTextEl.textContent = `🏆 YOU WOULD RANK #${projectedRank} OF ${projectedTotal}! Sign in with X to lock in your rank, PFP & add your moots to the road!`;
   }
 
   private async refreshLeaderboard(): Promise<void> {
     const lb = await fetchGlobalLeaderboard();
     if (lb) {
       this.globalEntries = lb.entries;
+      this.globalTotalPlayers = lb.totalPlayers;
+      this.globalMyEntry = lb.myEntry;
     }
     this.renderLeaderboard();
   }
@@ -685,11 +720,15 @@ export class HudController {
   private buildShareText(summary: RunSummary): string {
     const victims = Array.from(new Set(summary.events.map((e) => e.moot.handle))).slice(0, 4);
     const victimLine = victims.length > 0 ? `Moots hit: ${victims.join(', ')}\n` : '';
+    const rankLine = this.lastRunRank
+      ? `Global Rank: #${this.lastRunRank.rank} of ${this.lastRunRank.totalPlayers}\n`
+      : '';
 
     if (summary.outcome === 'cleared') {
       return (
         `🏆✨ [CLEAR — RANK ${summary.grade}] Met the Isekai Goddess after beating all 4 stages in ${summary.timeElapsedSec}s!\n` +
         `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift | ${summary.topSpeedKmh} km/h\n` +
+        rankLine +
         victimLine +
         `Play: https://isekai.meme #TruckKun #IsekaiStage`
       );
@@ -699,6 +738,7 @@ export class HudController {
       return (
         `🚚💥 [FAIL — RANK ${summary.grade}] Flew off a cliff on ${summary.stageLabel} (${summary.stageNumber}/4, ${summary.progressPct}%)!\n` +
         `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift | ${summary.topSpeedKmh} km/h\n` +
+        rankLine +
         victimLine +
         `Play: https://isekai.meme #TruckKun #IsekaiStage`
       );
@@ -707,6 +747,7 @@ export class HudController {
     return (
       `🚚⏱ [FAIL] Reached ${summary.stageLabel} (${summary.stageNumber}/4, ${summary.progressPct}%) — Rank ${summary.grade}\n` +
       `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift | ${summary.topSpeedKmh} km/h\n` +
+      rankLine +
       victimLine +
       `Play: https://isekai.meme #TruckKun #IsekaiStage`
     );
@@ -741,7 +782,11 @@ export class HudController {
 
     if (this.globalEntries !== null) {
       this.menuLbWrap.classList.remove('hidden');
-      this.menuLbTitle.textContent = '🏆 GLOBAL MT. TIMELINE LEADERBOARD';
+      const countText =
+        this.globalTotalPlayers > 0
+          ? ` — ${this.globalTotalPlayers} DRIVER${this.globalTotalPlayers === 1 ? '' : 'S'} RANKED`
+          : '';
+      this.menuLbTitle.textContent = `🏆 GLOBAL RANKINGS${countText}`;
       if (this.globalEntries.length === 0) {
         const li = document.createElement('li');
         li.className = 'lb-empty';
@@ -750,18 +795,28 @@ export class HudController {
         return;
       }
 
-      for (const item of this.globalEntries.slice(0, 10)) {
+      const renderRow = (item: GlobalLeaderboardEntry, isPinnedMe = false) => {
+        const isMe = this.currentUser?.id === item.x_user_id;
         const li = document.createElement('li');
-        li.className = 'lb-row-global';
+        li.className = `lb-row-global${isMe ? ' lb-row-me' : ''}${isPinnedMe ? ' lb-row-pinned' : ''}`;
         const avatarHtml = item.x_avatar_url
           ? `<img class="lb-avatar" src="/api/avatar?url=${encodeURIComponent(item.x_avatar_url)}" alt="" />`
           : '';
-        const stageTag =
-          item.outcome === 'cleared' ? '🏆 CLEAR' : `ST${item.stage_number}/4`;
+        const medal =
+          item.rank === 1 ? '🥇' : item.rank === 2 ? '🥈' : item.rank === 3 ? '🥉' : `#${item.rank}`;
+        const stageTag = item.outcome === 'cleared' ? '🏆 CLEAR' : `ST${item.stage_number}/4`;
         li.innerHTML =
-          `<div class="lb-user">${avatarHtml}<span class="lb-handle">@${escapeHtml(item.x_handle)}</span><span class="lb-grade">${escapeHtml(item.grade)}</span></div>` +
+          `<div class="lb-user"><span class="lb-rank">${medal}</span>${avatarHtml}<span class="lb-handle">@${escapeHtml(item.x_handle)}</span><span class="lb-grade">${escapeHtml(item.grade)}</span></div>` +
           `<div class="lb-right"><strong>${item.score.toLocaleString()} PTS</strong><span>${stageTag} • ${item.isekai_count} moots</span></div>`;
         this.menuLbList.appendChild(li);
+      };
+
+      for (const item of this.globalEntries) {
+        renderRow(item);
+      }
+
+      if (this.globalMyEntry && !this.globalEntries.some((e) => e.x_user_id === this.globalMyEntry!.x_user_id)) {
+        renderRow(this.globalMyEntry, true);
       }
       return;
     }

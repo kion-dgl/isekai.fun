@@ -1,7 +1,8 @@
 /**
  * Cloudflare Worker backend for isekai.meme:
  * - X OAuth 2.0 PKCE login (with ALLOWED_X_HANDLES testing allowlist)
- * - Global D1 Leaderboard (best run per X user + rank lookup)
+ * - Snowball Community Moots Pool (seeded from @WagieWeeb, grows on every X login!)
+ * - Full Global D1 Leaderboard (every player ranked #X of Y + rival above you!)
  * - twitterapi.io real moots (mutuals) fetcher with 24h D1 caching
  * - CORS-safe pbs.twimg.com avatar proxy for Three.js WebGL 3D moot heads
  */
@@ -15,16 +16,22 @@ interface D1PreparedStatement {
 
 interface D1Database {
   prepare(query: string): D1PreparedStatement;
+  batch(statements: D1PreparedStatement[]): Promise<unknown[]>;
 }
 
 interface AssetsFetcher {
   fetch(request: Request): Promise<Response>;
 }
 
+interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
 export interface Env {
   ASSETS: AssetsFetcher;
   DB: D1Database;
   ALLOWED_X_HANDLES?: string;
+  DEFAULT_SEED_HANDLE?: string;
   X_CLIENT_ID?: string;
   X_CLIENT_SECRET?: string;
   SESSION_SECRET?: string;
@@ -60,12 +67,12 @@ const PALETTE = [
 ];
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith('/api/')) {
       try {
-        return await handleApi(request, url, env);
+        return await handleApi(request, url, env, ctx);
       } catch (err) {
         console.error('API Error:', err);
         return json({ error: 'Internal server error' }, 500);
@@ -76,7 +83,12 @@ export default {
   },
 };
 
-async function handleApi(request: Request, url: URL, env: Env): Promise<Response> {
+async function handleApi(
+  request: Request,
+  url: URL,
+  env: Env,
+  ctx: ExecutionContext
+): Promise<Response> {
   const path = url.pathname;
   const method = request.method;
 
@@ -99,7 +111,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
   }
 
   if (path === '/api/auth/x/callback' && method === 'GET') {
-    return handleXCallback(url, env);
+    return handleXCallback(url, env, ctx);
   }
 
   if (path === '/api/auth/logout' && method === 'POST') {
@@ -113,13 +125,17 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
   }
 
   if (path === '/api/leaderboard' && method === 'GET') {
-    const lb = await fetchTopLeaderboard(env.DB, 20);
-    const cutoffScore = lb.length >= 20 ? lb[lb.length - 1].score : 0;
-    return json({ entries: lb, cutoffScore });
+    const user = await readSession(request, env);
+    const data = await buildLeaderboardPayload(env.DB, user?.id ?? null);
+    return json(data);
   }
 
   if (path === '/api/leaderboard' && method === 'POST') {
     return handleLeaderboardSubmit(request, env);
+  }
+
+  if (path === '/api/moots/default' && method === 'GET') {
+    return handleDefaultMootsPool(env);
   }
 
   if (path === '/api/moots' && method === 'GET') {
@@ -134,7 +150,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
 }
 
 // ============================================================================
-// X OAuth 2.0 PKCE Login (with Testing Allowlist)
+// X OAuth 2.0 PKCE Login (with Testing Allowlist + Snowball Pool Ingestion!)
 // ============================================================================
 
 async function handleXLogin(url: URL, env: Env): Promise<Response> {
@@ -147,7 +163,6 @@ async function handleXLogin(url: URL, env: Env): Promise<Response> {
   const codeChallenge = await sha256Base64Url(codeVerifier);
   const now = Date.now();
 
-  // Prune stale states (>15m) & save new PKCE verifier in D1
   await env.DB.prepare('DELETE FROM oauth_states WHERE created_at < ?')
     .bind(now - 15 * 60 * 1000)
     .run();
@@ -170,7 +185,7 @@ async function handleXLogin(url: URL, env: Env): Promise<Response> {
   return Response.redirect(authUrl.toString(), 302);
 }
 
-async function handleXCallback(url: URL, env: Env): Promise<Response> {
+async function handleXCallback(url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
   const errParam = url.searchParams.get('error');
   if (errParam) {
     return Response.redirect(`${url.origin}/?auth_error=${encodeURIComponent(errParam)}`, 302);
@@ -186,7 +201,6 @@ async function handleXCallback(url: URL, env: Env): Promise<Response> {
     .bind(state)
     .first<{ code_verifier: string; created_at: number }>();
 
-  // Immediately delete one-time state
   await env.DB.prepare('DELETE FROM oauth_states WHERE state = ?').bind(state).run();
 
   if (!row || Date.now() - row.created_at > 15 * 60 * 1000) {
@@ -251,17 +265,31 @@ async function handleXCallback(url: URL, env: Env): Promise<Response> {
     );
   }
 
-  const avatarUrl = xUser.profile_image_url
-    ? upgradeAvatarUrl(xUser.profile_image_url)
-    : null;
+  const rawAvatar = xUser.profile_image_url ? upgradeAvatarUrl(xUser.profile_image_url) : null;
 
   const session: SessionUser = {
     id: xUser.id,
     handle: xUser.username,
     displayName: xUser.name || xUser.username,
-    avatarUrl,
+    avatarUrl: rawAvatar,
     exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
   };
+
+  // Snowball community pool: immediately add this player + pull their moots in the background!
+  const selfMoot: CachedMoot = {
+    handle: `@${xUser.username}`,
+    displayName: xUser.name || xUser.username,
+    avatarUrl: rawAvatar ? `/api/avatar?url=${encodeURIComponent(rawAvatar)}` : null,
+    accentColor: hashColor(`@${xUser.username}`),
+  };
+  ctx.waitUntil(
+    (async () => {
+      await upsertIntoMootsPool(env.DB, [selfMoot], xUser.username.toLowerCase());
+      if (env.TWITTERAPI_IO_KEY) {
+        await fetchAndCacheMootsForHandle(env, xUser.username, false);
+      }
+    })()
+  );
 
   const signed = await signSession(session, env);
   const isHttps = url.protocol === 'https:';
@@ -277,10 +305,11 @@ async function handleXCallback(url: URL, env: Env): Promise<Response> {
 }
 
 // ============================================================================
-// Global Leaderboard (D1)
+// Global Leaderboard (D1 — Full Rankings + Rival Above You!)
 // ============================================================================
 
 interface LeaderboardRow {
+  rank: number;
   x_user_id: string;
   x_handle: string;
   x_display_name: string;
@@ -297,25 +326,70 @@ interface LeaderboardRow {
   created_at: string;
 }
 
-async function fetchTopLeaderboard(db: D1Database, limit: number): Promise<LeaderboardRow[]> {
+async function buildLeaderboardPayload(db: D1Database, currentUserId: string | null) {
   const { results } = await db
     .prepare(
-      `WITH ranked AS (
+      `WITH best_per_user AS (
          SELECT *,
-           ROW_NUMBER() OVER (PARTITION BY x_user_id ORDER BY score DESC, created_at ASC) AS rn
+           ROW_NUMBER() OVER (PARTITION BY x_user_id ORDER BY score DESC, created_at ASC) AS user_rn
          FROM leaderboard
+       ),
+       ordered AS (
+         SELECT
+           ROW_NUMBER() OVER (ORDER BY score DESC, created_at ASC) AS rank,
+           x_user_id, x_handle, x_display_name, x_avatar_url, score, grade, outcome,
+           stage_number, stage_label, isekai_count, top_speed_kmh, drift_seconds,
+           time_elapsed_sec, created_at
+         FROM best_per_user
+         WHERE user_rn = 1
        )
-       SELECT x_user_id, x_handle, x_display_name, x_avatar_url, score, grade, outcome,
-              stage_number, stage_label, isekai_count, top_speed_kmh, drift_seconds,
-              time_elapsed_sec, created_at
-       FROM ranked
-       WHERE rn = 1
-       ORDER BY score DESC, created_at ASC
-       LIMIT ?`
+       SELECT * FROM ordered ORDER BY rank ASC LIMIT 50`
     )
-    .bind(limit)
     .all<LeaderboardRow>();
-  return results;
+
+  const countRow = await db
+    .prepare('SELECT COUNT(DISTINCT x_user_id) AS total FROM leaderboard')
+    .first<{ total: number }>();
+
+  const totalPlayers = countRow?.total ?? results.length;
+  let myEntry: LeaderboardRow | null = currentUserId
+    ? results.find((r) => r.x_user_id === currentUserId) ?? null
+    : null;
+
+  // If user is ranked outside top 50, still fetch their exact rank!
+  if (currentUserId && !myEntry) {
+    const userBest = await db
+      .prepare(
+        `SELECT x_user_id, x_handle, x_display_name, x_avatar_url, score, grade, outcome,
+                stage_number, stage_label, isekai_count, top_speed_kmh, drift_seconds,
+                time_elapsed_sec, created_at
+         FROM leaderboard
+         WHERE x_user_id = ?
+         ORDER BY score DESC, created_at ASC
+         LIMIT 1`
+      )
+      .bind(currentUserId)
+      .first<Omit<LeaderboardRow, 'rank'>>();
+
+    if (userBest) {
+      const rankRow = await db
+        .prepare(
+          `SELECT COUNT(*) + 1 AS rank FROM (
+             SELECT x_user_id, MAX(score) AS best_score FROM leaderboard GROUP BY x_user_id
+           ) WHERE best_score > ?`
+        )
+        .bind(userBest.score)
+        .first<{ rank: number }>();
+      myEntry = { ...userBest, rank: rankRow?.rank ?? totalPlayers };
+    }
+  }
+
+  return {
+    entries: results,
+    totalPlayers,
+    myEntry,
+    cutoffScore: results.length >= 50 ? results[results.length - 1].score : 0,
+  };
 }
 
 async function handleLeaderboardSubmit(request: Request, env: Env): Promise<Response> {
@@ -353,7 +427,6 @@ async function handleLeaderboardSubmit(request: Request, env: Env): Promise<Resp
     return json({ error: 'Invalid run telemetry' }, 400);
   }
 
-  // Check user's previous best before inserting
   const prevBest = await env.DB.prepare(
     'SELECT MAX(score) as best FROM leaderboard WHERE x_user_id = ?'
   )
@@ -383,32 +456,48 @@ async function handleLeaderboardSubmit(request: Request, env: Env): Promise<Resp
     )
     .run();
 
+  // Optional: increment times_isekaid counters on moots_pool for moots hit during this run!
+  if (Array.isArray(body.hitHandles) && body.hitHandles.length > 0) {
+    const cleanHits = (body.hitHandles as unknown[])
+      .map((h) => String(h).trim().replace(/^@+/, '').toLowerCase())
+      .filter((h) => /^[a-z0-9_]{1,20}$/.test(h))
+      .slice(0, 40);
+    if (cleanHits.length > 0) {
+      const stmts = cleanHits.map((h) =>
+        env.DB.prepare('UPDATE moots_pool SET times_isekaid = times_isekaid + 1 WHERE handle_lower = ?').bind(h)
+      );
+      await env.DB.batch(stmts);
+    }
+  }
+
   const isNewBest = prevBest?.best == null || score > prevBest.best;
-  const bestScore = Math.max(score, prevBest?.best ?? 0);
+  const payload = await buildLeaderboardPayload(env.DB, user.id);
+  const rank = payload.myEntry?.rank ?? 1;
+  const totalPlayers = payload.totalPlayers;
 
-  // Compute user's global rank among unique X players
-  const rankRow = await env.DB.prepare(
-    `SELECT COUNT(*) + 1 AS rank FROM (
-       SELECT x_user_id, MAX(score) AS best_score FROM leaderboard GROUP BY x_user_id
-     ) WHERE best_score > ?`
-  )
-    .bind(bestScore)
-    .first<{ rank: number }>();
-
-  const entries = await fetchTopLeaderboard(env.DB, 20);
-  const cutoffScore = entries.length >= 20 ? entries[entries.length - 1].score : 0;
+  // Find the exact rival 1 rank above the player for delicious rage-bait motivation!
+  const rivalRow = rank > 1 ? payload.entries.find((e) => e.rank === rank - 1) ?? null : null;
+  const nextRival = rivalRow
+    ? {
+        handle: rivalRow.x_handle,
+        rank: rivalRow.rank,
+        score: rivalRow.score,
+        pointsBehind: Math.max(1, rivalRow.score - (payload.myEntry?.score ?? score)),
+      }
+    : null;
 
   return json({
     ok: true,
-    rank: rankRow?.rank ?? 1,
+    rank,
+    totalPlayers,
     isNewBest,
-    entries,
-    cutoffScore,
+    nextRival,
+    ...payload,
   });
 }
 
 // ============================================================================
-// twitterapi.io Real Moots Fetcher (with 24h D1 Cache)
+// Snowball Community Moots Pool + twitterapi.io Fetcher
 // ============================================================================
 
 interface TwitterApiUser {
@@ -419,6 +508,48 @@ interface TwitterApiUser {
   profilePicture?: string;
   profile_image_url_https?: string;
   profile_image_url?: string;
+}
+
+interface MootsPoolRow {
+  handle: string;
+  display_name: string;
+  avatar_url: string | null;
+  accent_color: string;
+  times_isekaid: number;
+}
+
+async function handleDefaultMootsPool(env: Env): Promise<Response> {
+  let { results } = await env.DB.prepare(
+    'SELECT handle, display_name, avatar_url, accent_color, times_isekaid FROM moots_pool ORDER BY updated_at DESC LIMIT 60'
+  ).all<MootsPoolRow>();
+
+  // Auto-seed from @WagieWeeb's real moots on first load!
+  if (results.length === 0) {
+    const seedHandle = (env.DEFAULT_SEED_HANDLE || 'WagieWeeb').replace(/^@+/, '');
+    await fetchAndCacheMootsForHandle(env, seedHandle, false);
+    const recheck = await env.DB.prepare(
+      'SELECT handle, display_name, avatar_url, accent_color, times_isekaid FROM moots_pool ORDER BY updated_at DESC LIMIT 60'
+    ).all<MootsPoolRow>();
+    results = recheck.results;
+  }
+
+  const countRow = await env.DB.prepare('SELECT COUNT(*) AS total FROM moots_pool').first<{
+    total: number;
+  }>();
+
+  // Shuffle slightly so every run mixes up who's standing on the cliff edges!
+  const moots: CachedMoot[] = results.map((r) => ({
+    handle: r.handle,
+    displayName: r.display_name,
+    avatarUrl: r.avatar_url,
+    accentColor: r.accent_color,
+  }));
+
+  return json({
+    moots,
+    totalPoolCount: countRow?.total ?? moots.length,
+    seedHandle: env.DEFAULT_SEED_HANDLE || 'WagieWeeb',
+  });
 }
 
 async function handleFetchMoots(request: Request, url: URL, env: Env): Promise<Response> {
@@ -432,21 +563,49 @@ async function handleFetchMoots(request: Request, url: URL, env: Env): Promise<R
   }
 
   const handleLower = rawHandle.toLowerCase();
-
-  // During closed testing, protect twitterapi.io credits by only allowing allowlisted handles or logged-in testers
   const allowed = parseAllowedHandles(env);
   if (allowed !== null && !session && !allowed.includes(handleLower)) {
     return json(
       {
-        error: `Live moot fetching is currently in closed testing for @${allowed.join(', @')}. Sign in with X or type custom handles below!`,
+        error: `Live moot fetching is currently in closed testing for @${allowed.join(', @')}. Sign in with X or play with the community moot pool!`,
       },
       403
     );
   }
 
   const forceRefresh = url.searchParams.get('refresh') === '1' && Boolean(session);
+  const result = await fetchAndCacheMootsForHandle(env, rawHandle, forceRefresh);
 
-  // 1. Check 24h D1 cache first
+  if (result.error) {
+    return json({ error: result.error }, result.status ?? 500);
+  }
+
+  const countRow = await env.DB.prepare('SELECT COUNT(*) AS total FROM moots_pool').first<{
+    total: number;
+  }>();
+
+  return json({
+    targetHandle: rawHandle,
+    source: result.source,
+    isMutuals: result.isMutuals,
+    moots: result.moots,
+    totalPoolCount: countRow?.total ?? result.moots.length,
+  });
+}
+
+async function fetchAndCacheMootsForHandle(
+  env: Env,
+  rawHandle: string,
+  forceRefresh: boolean
+): Promise<{
+  moots: CachedMoot[];
+  isMutuals: boolean;
+  source: 'cache' | 'twitterapi';
+  error?: string;
+  status?: number;
+}> {
+  const handleLower = rawHandle.toLowerCase();
+
   if (!forceRefresh) {
     const cached = await env.DB.prepare(
       'SELECT moots_json, is_mutuals, updated_at FROM moot_cache WHERE handle_lower = ?'
@@ -456,38 +615,39 @@ async function handleFetchMoots(request: Request, url: URL, env: Env): Promise<R
 
     if (cached && Date.now() - cached.updated_at < MOOT_CACHE_TTL_MS) {
       const moots = JSON.parse(cached.moots_json) as CachedMoot[];
-      return json({
-        targetHandle: rawHandle,
-        source: 'cache',
-        isMutuals: Boolean(cached.is_mutuals),
+      // Ensure cached moots are also reflected in moots_pool
+      await upsertIntoMootsPool(env.DB, moots, handleLower);
+      return {
         moots,
-      });
+        isMutuals: Boolean(cached.is_mutuals),
+        source: 'cache',
+      };
     }
   }
 
   if (!env.TWITTERAPI_IO_KEY) {
-    return json(
-      {
-        error: 'TWITTERAPI_IO_KEY secret is not configured on Cloudflare yet.',
-        needsSecret: true,
-      },
-      503
-    );
+    return {
+      moots: [],
+      isMutuals: false,
+      source: 'twitterapi',
+      error: 'TWITTERAPI_IO_KEY secret is not configured on Cloudflare yet.',
+      status: 503,
+    };
   }
 
-  // 2. Fetch followings & followers in parallel from twitterapi.io to find real mutuals ("moots")!
   const [followings, followers] = await Promise.all([
     fetchTwitterApiList('followings', rawHandle, env.TWITTERAPI_IO_KEY),
     fetchTwitterApiList('followers', rawHandle, env.TWITTERAPI_IO_KEY),
   ]);
 
   if (followings.length === 0 && followers.length === 0) {
-    return json(
-      {
-        error: `Couldn't find followings/followers for @${rawHandle} via twitterapi.io (account may be private or empty).`,
-      },
-      404
-    );
+    return {
+      moots: [],
+      isMutuals: false,
+      source: 'twitterapi',
+      error: `Couldn't find followings/followers for @${rawHandle} via twitterapi.io.`,
+      status: 404,
+    };
   }
 
   const followerSet = new Set(
@@ -507,9 +667,8 @@ async function handleFetchMoots(request: Request, url: URL, env: Env): Promise<R
     }
   }
 
-  // Prefer true mutuals; top up from followings if fewer than 10 mutuals in first page
   const isMutuals = mutuals.length >= 6;
-  const combined = [...mutuals, ...nonMutualFollowings].slice(0, 32);
+  const combined = [...mutuals, ...nonMutualFollowings].slice(0, 36);
 
   const moots: CachedMoot[] = combined
     .map((u): CachedMoot | null => {
@@ -526,7 +685,6 @@ async function handleFetchMoots(request: Request, url: URL, env: Env): Promise<R
     })
     .filter((m): m is CachedMoot => m !== null);
 
-  // Save in D1 cache for 24h
   await env.DB.prepare(
     `INSERT INTO moot_cache (handle_lower, moots_json, is_mutuals, updated_at)
      VALUES (?, ?, ?, ?)
@@ -538,12 +696,33 @@ async function handleFetchMoots(request: Request, url: URL, env: Env): Promise<R
     .bind(handleLower, JSON.stringify(moots), isMutuals ? 1 : 0, Date.now())
     .run();
 
-  return json({
-    targetHandle: rawHandle,
-    source: 'twitterapi',
-    isMutuals,
-    moots,
+  await upsertIntoMootsPool(env.DB, moots, handleLower);
+
+  return { moots, isMutuals, source: 'twitterapi' };
+}
+
+async function upsertIntoMootsPool(
+  db: D1Database,
+  moots: CachedMoot[],
+  addedBy: string
+): Promise<void> {
+  if (moots.length === 0) return;
+  const now = Date.now();
+  const stmts = moots.map((m) => {
+    const cleanHandle = m.handle.startsWith('@') ? m.handle : `@${m.handle}`;
+    const lower = cleanHandle.slice(1).toLowerCase();
+    return db
+      .prepare(
+        `INSERT INTO moots_pool (handle_lower, handle, display_name, avatar_url, accent_color, added_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(handle_lower) DO UPDATE SET
+           display_name = excluded.display_name,
+           avatar_url = COALESCE(excluded.avatar_url, moots_pool.avatar_url),
+           updated_at = excluded.updated_at`
+      )
+      .bind(lower, cleanHandle, m.displayName, m.avatarUrl, m.accentColor, addedBy, now);
   });
+  await db.batch(stmts);
 }
 
 async function fetchTwitterApiList(

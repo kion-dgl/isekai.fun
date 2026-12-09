@@ -18,7 +18,8 @@
   ],
   "vars": {
     // Testing allowlist! Set to "*" (or empty) when ready to open X login to everyone.
-    "ALLOWED_X_HANDLES": "wagieweeb,thekingofstank"
+    "ALLOWED_X_HANDLES": "wagieweeb,thekingofstank",
+    "DEFAULT_SEED_HANDLE": "WagieWeeb"
   },
   "routes": [
     {

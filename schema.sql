@@ -20,13 +20,27 @@ CREATE TABLE IF NOT EXISTS leaderboard (
 CREATE INDEX IF NOT EXISTS idx_leaderboard_score ON leaderboard (score DESC, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_leaderboard_user ON leaderboard (x_user_id, score DESC);
 
--- Cached moots fetched from twitterapi.io (saves API credits!)
+-- Cached per-user moots fetched from twitterapi.io (24h cache)
 CREATE TABLE IF NOT EXISTS moot_cache (
   handle_lower TEXT PRIMARY KEY,
   moots_json TEXT NOT NULL,
   is_mutuals INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
+
+-- Growing Community Moots Pool: seeded from @WagieWeeb and expanded every time a new user logs in!
+CREATE TABLE IF NOT EXISTS moots_pool (
+  handle_lower TEXT PRIMARY KEY,
+  handle TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  avatar_url TEXT,
+  accent_color TEXT NOT NULL,
+  added_by TEXT NOT NULL,
+  times_isekaid INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_moots_pool_updated ON moots_pool (updated_at DESC);
 
 -- Short-lived OAuth 2.0 PKCE state storage for X login
 CREATE TABLE IF NOT EXISTS oauth_states (

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141e46"/>
+      <stop offset="55%" stop-color="#6b237a"/>
+      <stop offset="100%" stop-color="#ff2a85"/>
+    </linearGradient>
+    <linearGradient id="portal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#00f0ff"/>
+      <stop offset="100%" stop-color="#ff2a85"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <!-- Glowing Isekai Portal Ring -->
+  <circle cx="46" cy="20" r="12" fill="none" stroke="url(#portal)" stroke-width="3.5" opacity="0.9"/>
+  <!-- Stylized Kei Truck (Truck-kun) Front/Side Silhouette -->
+  <rect x="10" y="29" width="22" height="16" rx="2" fill="#e6eefc"/>
+  <rect x="30" y="21" width="22" height="24" rx="3" fill="#ffffff"/>
+  <rect x="36" y="25" width="13" height="9" rx="1.5" fill="#173257"/>
+  <!-- Pink racing stripe -->
+  <rect x="10" y="38" width="42" height="3.5" fill="#ff2a85"/>
+  <!-- Headlight -->
+  <circle cx="50" cy="39.5" r="2.6" fill="#ffe878"/>
+  <!-- Yellow Japanese Kei Plate -->
+  <rect x="44" y="42.5" width="8" height="4" rx="1" fill="#ffd52e" stroke="#111" stroke-width="0.8"/>
+  <!-- Wheels -->
+  <circle cx="20" cy="47" r="6" fill="#141824" stroke="#d9e4f5" stroke-width="2"/>
+  <circle cx="42" cy="47" r="6" fill="#141824" stroke="#d9e4f5" stroke-width="2"/>
+  <!-- Speed lines -->
+  <line x1="6" y1="54" x2="22" y2="54" stroke="#00f0ff" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="26" y1="56" x2="54" y2="56" stroke="#ffd13b" stroke-width="2" stroke-linecap="round"/>
+</svg>
