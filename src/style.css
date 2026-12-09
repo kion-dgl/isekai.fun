@@ -748,10 +748,53 @@ kbd {
 }
 
 .tagline {
-  margin: 0 0 20px;
+  margin: 0 0 18px;
   color: var(--muted);
   font-size: 15px;
   line-height: 1.45;
+}
+
+.start-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.start-big-btn {
+  width: 100%;
+  padding: 18px 22px;
+  text-align: center;
+  align-items: center;
+  box-shadow: 0 10px 30px rgba(255, 42, 133, 0.38);
+}
+
+.start-big-btn strong {
+  font-size: 24px;
+  letter-spacing: 0.08em;
+}
+
+.radio-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 12px;
+}
+
+.radio-meta {
+  color: var(--cyan);
+  font-weight: 700;
+}
+
+.radio-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .menu-grid {

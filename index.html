@@ -162,49 +162,25 @@
             <span class="title-sub">ISEKAI STAGE</span>
           </h1>
           <p class="tagline">
-            Survive all <strong>4 escalating stages</strong> (First → Second → Third → Final Stage) without stopping the Eurobeat. Each checkpoint extends your timer and ratchets up the rage-bait: narrower roads, double open cliffs, and Community Note roadblocks.
+            Drift through <strong>4 escalating touge stages</strong>, dodge open cliffs &amp; Community Notes, and send real X moots to another world.
           </p>
 
-          <div class="menu-grid">
-            <div class="menu-section">
-              <h3>PLAY</h3>
-              <div class="mode-buttons">
-                <button id="btn-start-arcade" class="primary-btn">
-                  <strong>START RUN (4 STAGES)</strong>
-                  <span>Checkpoints • Open cliffs • Beat Final Stage to meet the Goddess!</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="menu-section">
-              <h3>MOOT ROSTER <span id="roster-source-pill" class="pill">CUSTOM / TWITTERAPI.IO</span></h3>
-              <div class="moot-fetch-row">
-                <input id="moot-fetch-handle" type="text" placeholder="@WagieWeeb (pull real moots)" spellcheck="false" />
-                <button id="btn-fetch-moots" type="button" class="upload-btn">LOAD MOOTS</button>
-              </div>
-              <div id="moot-fetch-status" class="small-note">Enter an X handle to load real moots &amp; PFPs, or edit handles below:</div>
-              <textarea id="moot-input" rows="3" spellcheck="false">@kingstanky, @truckerchan, @runa, @maxskates, @stepperkun, @tofu_drifter, @anime_dev, @eurobeat_enjoyer</textarea>
-              <div class="roster-meta">
-                <span>Tip: Gold rings ★ sit right on open cliff edges for x2.5 points!</span>
-              </div>
-
-              <div class="music-upload-box">
-                <div class="music-upload-header">
-                  <span>EUROBEAT TRACK (SUNO / MP3 / WAV)</span>
-                  <span id="music-status" class="music-status">No track loaded</span>
-                </div>
-                <div class="music-upload-actions">
-                  <label for="music-file-input" class="upload-btn">UPLOAD MUSIC</label>
-                  <input id="music-file-input" type="file" accept="audio/*" class="hidden" />
-                  <button id="btn-menu-next-bgm" type="button" class="mini-btn">NEXT TRACK ⏭</button>
-                  <button id="btn-clear-music" type="button" class="mini-btn hidden">CLEAR</button>
-                </div>
+          <div class="start-hero">
+            <button id="btn-start-arcade" class="primary-btn start-big-btn">
+              <strong>START RUN</strong>
+              <span>4 Stages • Open Cliffs • Beat Final Stage to Meet the Goddess</span>
+            </button>
+            <div class="radio-strip">
+              <span id="roster-pool-meta" class="radio-meta">Loading real X moots…</span>
+              <div class="radio-controls">
+                <span id="music-status" class="music-status loaded">♪ Suno Eurobeat</span>
+                <button id="btn-menu-next-bgm" type="button" class="mini-btn" title="Skip Track">NEXT ⏭</button>
               </div>
             </div>
           </div>
 
           <div id="menu-leaderboard" class="mini-leaderboard">
-            <h4 id="menu-leaderboard-title">🏆 GLOBAL MT. TIMELINE LEADERBOARD</h4>
+            <h4 id="menu-leaderboard-title">🏆 GLOBAL RANKINGS</h4>
             <ol id="menu-leaderboard-list"></ol>
           </div>
         </div>

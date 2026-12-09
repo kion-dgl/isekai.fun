@@ -66,12 +66,7 @@ export class HudController {
   private readonly toastTitleEl = document.getElementById('toast-title')!;
   private readonly toastPointsEl = document.getElementById('toast-points')!;
 
-  private readonly mootFetchInput = document.getElementById('moot-fetch-handle') as HTMLInputElement;
-  private readonly mootFetchBtn = document.getElementById('btn-fetch-moots') as HTMLButtonElement;
-  private readonly mootFetchStatusEl = document.getElementById('moot-fetch-status')!;
-  private readonly rosterSourcePillEl = document.getElementById('roster-source-pill')!;
-  private readonly mootInput = document.getElementById('moot-input') as HTMLTextAreaElement;
-
+  private readonly rosterPoolMetaEl = document.getElementById('roster-pool-meta')!;
   private readonly minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
   private readonly minimapCtx = this.minimapCanvas.getContext('2d')!;
 
@@ -103,9 +98,7 @@ export class HudController {
   private readonly lbCtaTextEl = document.getElementById('lb-cta-text')!;
   private readonly claimXBtn = document.getElementById('btn-claim-x')!;
 
-  private readonly musicFileInput = document.getElementById('music-file-input') as HTMLInputElement;
   private readonly musicStatusEl = document.getElementById('music-status')!;
-  private readonly clearMusicBtn = document.getElementById('btn-clear-music')!;
 
   private toastTimer = 0;
   private stageBannerTimer = 0;
@@ -118,8 +111,9 @@ export class HudController {
   private globalTotalPlayers = 0;
   private globalMyEntry: GlobalLeaderboardEntry | null = null;
   private lastRunRank: { rank: number; totalPlayers: number } | null = null;
-  // Preserve rich avatarUrls fetched from twitterapi.io / community pool keyed by lowercase @handle
-  private fetchedMootMap = new Map<string, MootProfile>();
+  private activeRoster: MootProfile[] = parseHandlesToMoots(
+    '@kingstanky, @truckerchan, @runa, @maxskates, @stepperkun, @tofu_drifter'
+  );
 
   constructor(private readonly engine: GameEngine) {
     this.bindButtons();
@@ -186,12 +180,10 @@ export class HudController {
 
     // Load growing Community Moot Pool (seeded with @WagieWeeb's real moots + PFPs!) as the default!
     if (defaultPool && defaultPool.moots.length > 0) {
-      for (const m of defaultPool.moots) {
-        this.fetchedMootMap.set(m.handle.toLowerCase(), m);
-      }
-      this.mootInput.value = defaultPool.moots.map((m) => m.handle).join(', ');
-      this.rosterSourcePillEl.textContent = `COMMUNITY POOL (${defaultPool.totalPoolCount})`;
-      this.mootFetchStatusEl.textContent = `Loaded ${defaultPool.moots.length} real X accounts + PFPs from the growing community pool!`;
+      this.activeRoster = defaultPool.moots;
+      this.rosterPoolMetaEl.textContent = `${defaultPool.totalPoolCount} real X moots on the road`;
+    } else {
+      this.rosterPoolMetaEl.textContent = 'Ready to drift • Gold ★ cliffs = x2.5';
     }
 
     if (me) {
@@ -213,14 +205,22 @@ export class HudController {
           }
         }
 
-        this.mootFetchInput.value = `@${this.currentUser.handle}`;
         if (me.configStatus.twitterApiReady) {
-          void this.loadMootsForHandle(this.currentUser.handle);
+          void this.loadPersonalMoots(this.currentUser.handle);
         }
       }
     }
 
     this.renderLeaderboard();
+  }
+
+  private async loadPersonalMoots(handle: string): Promise<void> {
+    const res = await fetchMootsFromApi(handle);
+    if (res.data && res.data.moots.length > 0) {
+      this.activeRoster = res.data.moots;
+      const poolNote = res.data.totalPoolCount ? ` (${res.data.totalPoolCount} in pool)` : '';
+      this.rosterPoolMetaEl.textContent = `Driving through @${res.data.targetHandle}'s moots${poolNote}`;
+    }
   }
 
   private renderAuthBar(testingOnly = true): void {
@@ -251,15 +251,6 @@ export class HudController {
       this.currentUser = null;
       this.renderAuthBar();
       this.showAuthNotice('Signed out of X.', 'ok');
-    });
-
-    this.mootFetchBtn.addEventListener('click', () => {
-      const target = this.mootFetchInput.value.trim() || this.currentUser?.handle || '';
-      if (!target) {
-        this.mootFetchStatusEl.textContent = 'Type an X @handle first (e.g. @WagieWeeb).';
-        return;
-      }
-      void this.loadMootsForHandle(target);
     });
 
     this.claimXBtn.addEventListener('click', () => {
@@ -333,36 +324,6 @@ export class HudController {
     });
   }
 
-  private async loadMootsForHandle(handle: string): Promise<void> {
-    this.mootFetchBtn.disabled = true;
-    this.mootFetchBtn.textContent = 'LOADING...';
-    this.mootFetchStatusEl.textContent = `Fetching moots for @${handle.replace(/^@+/, '')} via twitterapi.io...`;
-
-    const res = await fetchMootsFromApi(handle);
-    this.mootFetchBtn.disabled = false;
-    this.mootFetchBtn.textContent = 'LOAD MOOTS';
-
-    if (res.error || !res.data) {
-      this.mootFetchStatusEl.textContent = res.error || 'Could not fetch moots.';
-      return;
-    }
-
-    const { moots, isMutuals, source, targetHandle } = res.data;
-    if (moots.length === 0) {
-      this.mootFetchStatusEl.textContent = `No moots found for @${targetHandle}.`;
-      return;
-    }
-
-    for (const m of moots) {
-      this.fetchedMootMap.set(m.handle.toLowerCase(), m);
-    }
-
-    this.mootInput.value = moots.map((m) => m.handle).join(', ');
-    const poolCountNote = res.data.totalPoolCount ? ` • Pool: ${res.data.totalPoolCount}` : '';
-    this.rosterSourcePillEl.textContent = isMutuals ? 'REAL X MOOTS' : 'REAL X FOLLOWINGS';
-    this.mootFetchStatusEl.textContent = `Loaded ${moots.length} real ${isMutuals ? 'moots' : 'followings'} + PFPs for @${targetHandle} (${source}${poolCountNote})!`;
-  }
-
   private bindTouchControls(): void {
     const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     if (isTouch) {
@@ -396,27 +357,12 @@ export class HudController {
   private bindMusicUpload(): void {
     const refreshStatus = () => {
       const label = this.engine.music.getDisplayStatus();
-      const clean = label.length > 30 ? `${label.slice(0, 28)}…` : label;
+      const clean = label.length > 32 ? `${label.slice(0, 30)}…` : label;
       this.musicStatusEl.textContent = clean;
-      const loaded = label !== 'No track loaded';
-      this.musicStatusEl.classList.toggle('loaded', loaded);
-      this.clearMusicBtn.classList.toggle('hidden', !this.engine.music.hasCustomTrack());
+      this.musicStatusEl.classList.toggle('loaded', label !== 'No track loaded');
     };
 
     void this.engine.music.init(() => refreshStatus());
-
-    this.musicFileInput.addEventListener('change', async () => {
-      const file = this.musicFileInput.files?.[0];
-      if (!file) return;
-      await this.engine.music.uploadFile(file);
-      refreshStatus();
-      this.musicFileInput.value = '';
-    });
-
-    this.clearMusicBtn.addEventListener('click', async () => {
-      await this.engine.music.clearCustomTrack();
-      refreshStatus();
-    });
 
     const unlockRadio = () => {
       this.engine.music.ensurePlaying(1.0);
@@ -425,25 +371,16 @@ export class HudController {
     window.addEventListener('keydown', unlockRadio, { once: true });
   }
 
-  private buildRosterFromInput(): MootProfile[] {
-    const parsed = parseHandlesToMoots(this.mootInput.value);
-    return parsed.map((m) => {
-      const enriched = this.fetchedMootMap.get(m.handle.toLowerCase());
-      return enriched ? { ...m, displayName: enriched.displayName, avatarUrl: enriched.avatarUrl } : m;
-    });
-  }
-
   public launch(mode: GameMode): void {
     this.lastMode = mode;
     this.reportOpen = false;
-    const roster = this.buildRosterFromInput();
     this.menuEl.classList.add('hidden');
     this.reportEl.classList.add('hidden');
     this.wipeoutFlashEl.classList.add('hidden');
     this.stageBannerEl.classList.add('hidden');
     this.hudEl.classList.remove('hidden');
     this.toastEl.classList.add('hidden');
-    this.engine.startRun(mode, roster);
+    this.engine.startRun(mode, this.activeRoster);
   }
 
   public quickRestart(): void {
