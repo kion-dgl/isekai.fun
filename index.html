@@ -188,40 +188,83 @@
         </div>
       </div>
 
-      <!-- End of Run / Wipeout Report Overlay -->
+      <!-- End of Run (CLEAR with Goddess / FAIL) Overlay -->
       <div id="report-overlay" class="overlay hidden">
-        <div class="report-card">
-          <div id="rep-eyebrow" class="eyebrow">✦ DELIVERY COMPLETE ✦</div>
-          <h2 id="rep-title" class="report-title">ISEKAI REPORT</h2>
-          <p id="rep-subtitle" class="report-subtitle"></p>
-
-          <div class="report-stats">
-            <div class="stat-pill">
-              <div class="label">TOTAL SCORE</div>
-              <div id="rep-score" class="stat-val">0</div>
-            </div>
-            <div class="stat-pill">
-              <div class="label">MOOTS ISEKAI'D</div>
-              <div id="rep-count" class="stat-val">0</div>
-            </div>
-            <div class="stat-pill">
-              <div class="label">MAX COMBO</div>
-              <div id="rep-combo" class="stat-val">x1</div>
-            </div>
-            <div class="stat-pill">
-              <div class="label">TOP SPEED</div>
-              <div id="rep-speed" class="stat-val">0 km/h</div>
+        <div id="report-card" class="report-card">
+          <!-- Isekai Goddess Hero Banner (only shown on 4-stage CLEAR!) -->
+          <div id="goddess-banner" class="goddess-banner hidden">
+            <img id="goddess-img" src="/img/goddess.jpg" alt="Isekai Goddess welcoming you" />
+            <div class="goddess-caption">
+              "Magnificent touge drifting! All 4 stages cleared — you've earned your divine reincarnation."
             </div>
           </div>
 
-          <div class="report-log-wrap">
-            <h4>REINCARNATION MANIFEST</h4>
-            <ul id="rep-log" class="report-log"></ul>
+          <div class="result-header">
+            <div>
+              <div id="rep-eyebrow" class="eyebrow">STAGE RESULT</div>
+              <div class="result-title-row">
+                <span id="rep-status-stamp" class="status-stamp stamp-clear">CLEAR</span>
+                <h2 id="rep-title" class="report-title">ALL 4 STAGES CLEARED!</h2>
+              </div>
+              <p id="rep-subtitle" class="report-subtitle"></p>
+            </div>
+            <div class="grade-box">
+              <div class="label">RANK</div>
+              <div id="rep-grade" class="grade-val">S</div>
+            </div>
+          </div>
+
+          <!-- Itemized Arcade Score Breakdown -->
+          <div class="breakdown-table">
+            <div class="breakdown-row">
+              <div class="bd-left">
+                <div class="bd-name">MOOTS ISEKAI'D</div>
+                <div id="bd-moots-meta" class="bd-meta">0 moots • max x1 combo</div>
+              </div>
+              <div id="bd-moots-pts" class="bd-pts">+0</div>
+            </div>
+
+            <div class="breakdown-row">
+              <div class="bd-left">
+                <div class="bd-name">DRIFT</div>
+                <div id="bd-drift-meta" class="bd-meta">0.0s drifted • max 0° angle</div>
+              </div>
+              <div id="bd-drift-pts" class="bd-pts">+0</div>
+            </div>
+
+            <div class="breakdown-row">
+              <div class="bd-left">
+                <div class="bd-name">TOP SPEED</div>
+                <div id="bd-speed-meta" class="bd-meta">0 km/h × 25</div>
+              </div>
+              <div id="bd-speed-pts" class="bd-pts">+0</div>
+            </div>
+
+            <div class="breakdown-row">
+              <div class="bd-left">
+                <div class="bd-name">TIME</div>
+                <div id="bd-time-meta" class="bd-meta">0.0s elapsed</div>
+              </div>
+              <div id="bd-time-pts" class="bd-pts">+0</div>
+            </div>
+
+            <div class="breakdown-row">
+              <div class="bd-left">
+                <div class="bd-name">STAGE &amp; CLEAR BONUS</div>
+                <div id="bd-clear-meta" class="bd-meta">Checkpoints &amp; Clear reward</div>
+              </div>
+              <div id="bd-clear-pts" class="bd-pts">+0</div>
+            </div>
+
+            <div class="breakdown-total">
+              <div class="bd-total-label">TOTAL SCORE</div>
+              <div id="rep-score" class="bd-total-val">0</div>
+            </div>
           </div>
 
           <div class="report-actions">
-            <button id="btn-share-x" class="x-btn">POST REPORT TO X</button>
-            <button id="btn-copy-report" class="secondary-btn">COPY TEXT</button>
+            <button id="btn-share-x" class="x-btn">POST TO X</button>
+            <button id="btn-copy-report" class="secondary-btn">COPY SCORE</button>
             <button id="btn-play-again" class="primary-btn">TRY AGAIN [SPACE / R]</button>
           </div>
         </div>

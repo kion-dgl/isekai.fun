@@ -54,7 +54,11 @@ export class GameEngine {
 
   private timeRemaining = 46;
   private timeElapsed = 0;
-  private score = 0;
+  private mootPoints = 0;
+  private driftPointsFloat = 0;
+  private clearBonusPoints = 0;
+  private driftSeconds = 0;
+  private maxSlipAngleDeg = 0;
   private combo = 0;
   private maxCombo = 1;
   private comboTimer = 0;
@@ -228,7 +232,11 @@ export class GameEngine {
     this.running = true;
 
     this.timeElapsed = 0;
-    this.score = 0;
+    this.mootPoints = 0;
+    this.driftPointsFloat = 0;
+    this.clearBonusPoints = 0;
+    this.driftSeconds = 0;
+    this.maxSlipAngleDeg = 0;
     this.combo = 0;
     this.maxCombo = 1;
     this.comboTimer = 0;
@@ -247,9 +255,8 @@ export class GameEngine {
     const carrySpeed = Math.min(28, Math.max(16, this.physics.state.speedMs * 0.65));
 
     const checkpointBonus = Math.round(2500 * this.stageConfig.scoreMultiplier);
-    this.score += checkpointBonus;
+    this.clearBonusPoints += checkpointBonus;
     this.timeRemaining = Math.min(60, this.timeRemaining + nextCfg.timeBonusSec);
-    // Keep combo alive across the portal!
     if (this.combo > 0) {
       this.comboTimer = this.comboDuration;
     }
@@ -258,6 +265,10 @@ export class GameEngine {
     this.screenShake = 0.4;
     this.loadStage(nextNum, carrySpeed);
     this.callbacks.onStageAdvance(nextCfg, nextCfg.timeBonusSec, checkpointBonus);
+  }
+
+  private getLiveScore(): number {
+    return this.mootPoints + Math.round(this.driftPointsFloat) + this.clearBonusPoints;
   }
 
   public stopToMenu(): void {
@@ -380,14 +391,17 @@ export class GameEngine {
     const speedKmh = Math.abs(st.speedMs) * 3.6;
     if (!st.isFalling && speedKmh > this.topSpeedKmh) this.topSpeedKmh = speedKmh;
 
+    const slipDeg = Math.abs(THREE.MathUtils.radToDeg(st.slipAngle));
     if (st.isDrifting && !st.isFalling && speedKmh > 45) {
+      this.driftSeconds += simDt;
+      if (slipDeg > this.maxSlipAngleDeg) this.maxSlipAngleDeg = slipDeg;
       const cliffRiskMult = st.isCliffDanger ? 1.8 : 1.0;
       const driftRate =
         (130 + Math.abs(st.slipAngle) * 440) *
         (st.isGutterHook ? 2.0 : 1.0) *
         cliffRiskMult *
         this.stageConfig.scoreMultiplier;
-      this.score += Math.round(driftRate * simDt * Math.max(1, this.combo));
+      this.driftPointsFloat += driftRate * simDt * Math.max(1, this.combo);
       if (this.combo > 0) {
         this.comboTimer = Math.min(this.comboDuration, this.comboTimer + simDt * 0.65);
       }
@@ -413,7 +427,7 @@ export class GameEngine {
       const points = Math.round(
         basePts * driftMult * gutterMult * cliffMult * this.stageConfig.scoreMultiplier * this.combo
       );
-      this.score += points;
+      this.mootPoints += points;
 
       this.hitStopTimer = 0.04;
       this.screenShake = Math.min(0.65, this.screenShake + 0.34);
@@ -449,13 +463,11 @@ export class GameEngine {
       if (st.trackQuery.reachedCheckpoint) {
         if (this.stageNumber >= MAX_STAGES) {
           if (this.mode === 'downhill') {
-            // BEAT ALL 4 STAGES!! Grand Victory Bonus!
-            this.score += 10000 + Math.round(this.timeRemaining * 150);
+            this.clearBonusPoints += 10000;
             this.audio.playFinishFanfare();
             this.finishRun('cleared');
             return;
           } else {
-            // Free Drift Practice loops back to Stage 1
             this.audio.playFinishFanfare();
             this.loadStage(1, Math.min(24, st.speedMs * 0.6));
           }
@@ -481,7 +493,7 @@ export class GameEngine {
       isGutterHook: latestSt.isGutterHook,
       isCliffDanger: latestSt.isCliffDanger,
       isFalling: latestSt.isFalling,
-      score: this.score,
+      score: this.getLiveScore(),
       combo: this.combo,
       comboTimerNorm: this.combo > 0 ? this.comboTimer / this.comboDuration : 0,
       isekaiCount: this.events.length,
@@ -618,6 +630,26 @@ export class GameEngine {
     this.speedlinesCtx.clearRect(0, 0, this.speedlinesCanvas.width, this.speedlinesCanvas.height);
 
     const st = this.physics.state;
+    const roundedTopSpeed = Math.round(this.topSpeedKmh);
+    const driftPoints = Math.round(this.driftPointsFloat);
+    const speedBonus = roundedTopSpeed * 25;
+    const timeBonus = outcome === 'cleared' ? Math.round(this.timeRemaining * 150) : 0;
+    const totalScore =
+      this.mootPoints + driftPoints + speedBonus + timeBonus + this.clearBonusPoints;
+
+    const grade: RunSummary['grade'] =
+      outcome === 'cleared' && totalScore >= 160000
+        ? 'S+'
+        : outcome === 'cleared' || totalScore >= 100000
+          ? 'S'
+          : totalScore >= 55000
+            ? 'A'
+            : totalScore >= 25000
+              ? 'B'
+              : totalScore >= 10000
+                ? 'C'
+                : 'D';
+
     this.callbacks.onRunComplete({
       mode: this.mode,
       outcome,
@@ -625,11 +657,23 @@ export class GameEngine {
       stageLabel: this.stageConfig.stageLabel,
       sectorReached: st.trackQuery.sample.sector,
       progressPct: Math.round(st.trackQuery.progressNorm * 100),
-      score: this.score,
+      score: totalScore,
+      breakdown: {
+        mootPoints: this.mootPoints,
+        driftPoints,
+        speedBonus,
+        timeBonus,
+        clearBonus: this.clearBonusPoints,
+        totalScore,
+      },
+      grade,
       isekaiCount: this.events.length,
       maxCombo: this.maxCombo,
-      topSpeedKmh: Math.round(this.topSpeedKmh),
+      topSpeedKmh: roundedTopSpeed,
+      driftSeconds: Number(this.driftSeconds.toFixed(1)),
+      maxSlipAngleDeg: Math.round(this.maxSlipAngleDeg),
       timeElapsedSec: Number(this.timeElapsed.toFixed(1)),
+      timeRemainingSec: Number(this.timeRemaining.toFixed(1)),
       events: [...this.events],
       dateIso: new Date().toISOString(),
     });

@@ -77,6 +77,15 @@ export interface TelemetrySnapshot {
   truckZ: number;
 }
 
+export interface ScoreBreakdown {
+  mootPoints: number;
+  driftPoints: number;
+  speedBonus: number;
+  timeBonus: number;
+  clearBonus: number;
+  totalScore: number;
+}
+
 export interface RunSummary {
   mode: GameMode;
   outcome: RunOutcome;
@@ -85,10 +94,15 @@ export interface RunSummary {
   sectorReached: SectorName;
   progressPct: number;
   score: number;
+  breakdown: ScoreBreakdown;
+  grade: 'S+' | 'S' | 'A' | 'B' | 'C' | 'D';
   isekaiCount: number;
   maxCombo: number;
   topSpeedKmh: number;
+  driftSeconds: number;
+  maxSlipAngleDeg: number;
   timeElapsedSec: number;
+  timeRemainingSec: number;
   events: IsekaiEvent[];
   dateIso: string;
 }

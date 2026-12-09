@@ -54,14 +54,26 @@ export class HudController {
   private readonly menuLbWrap = document.getElementById('menu-leaderboard')!;
   private readonly menuLbList = document.getElementById('menu-leaderboard-list')!;
 
+  private readonly reportCardEl = document.getElementById('report-card')!;
+  private readonly goddessBannerEl = document.getElementById('goddess-banner')!;
+  private readonly repStatusStampEl = document.getElementById('rep-status-stamp')!;
   private readonly repEyebrowEl = document.getElementById('rep-eyebrow')!;
   private readonly repTitleEl = document.getElementById('rep-title')!;
   private readonly repSubtitleEl = document.getElementById('rep-subtitle')!;
+  private readonly repGradeEl = document.getElementById('rep-grade')!;
   private readonly repScoreEl = document.getElementById('rep-score')!;
-  private readonly repCountEl = document.getElementById('rep-count')!;
-  private readonly repComboEl = document.getElementById('rep-combo')!;
-  private readonly repSpeedEl = document.getElementById('rep-speed')!;
-  private readonly repLogEl = document.getElementById('rep-log')!;
+
+  private readonly bdMootsMetaEl = document.getElementById('bd-moots-meta')!;
+  private readonly bdMootsPtsEl = document.getElementById('bd-moots-pts')!;
+  private readonly bdDriftMetaEl = document.getElementById('bd-drift-meta')!;
+  private readonly bdDriftPtsEl = document.getElementById('bd-drift-pts')!;
+  private readonly bdSpeedMetaEl = document.getElementById('bd-speed-meta')!;
+  private readonly bdSpeedPtsEl = document.getElementById('bd-speed-pts')!;
+  private readonly bdTimeMetaEl = document.getElementById('bd-time-meta')!;
+  private readonly bdTimePtsEl = document.getElementById('bd-time-pts')!;
+  private readonly bdClearMetaEl = document.getElementById('bd-clear-meta')!;
+  private readonly bdClearPtsEl = document.getElementById('bd-clear-pts')!;
+
   private readonly musicFileInput = document.getElementById('music-file-input') as HTMLInputElement;
   private readonly musicStatusEl = document.getElementById('music-status')!;
   private readonly clearMusicBtn = document.getElementById('btn-clear-music')!;
@@ -140,7 +152,7 @@ export class HudController {
         await navigator.clipboard.writeText(text);
         copyBtn.textContent = 'COPIED!';
         setTimeout(() => {
-          copyBtn.textContent = 'COPY TEXT';
+          copyBtn.textContent = 'COPY SCORE';
         }, 1400);
       } catch {
         copyBtn.textContent = 'COPY FAILED';
@@ -321,41 +333,57 @@ export class HudController {
     this.stageBannerEl.classList.add('hidden');
     this.reportEl.classList.remove('hidden');
 
-    if (summary.outcome === 'cleared') {
-      this.repEyebrowEl.textContent = '🏆 ALL 4 STAGES CLEARED — TOUGE LEGEND 🏆';
+    const isClear = summary.outcome === 'cleared';
+    this.goddessBannerEl.classList.toggle('hidden', !isClear);
+    this.reportCardEl.classList.toggle('report-clear', isClear);
+    this.reportCardEl.classList.toggle('report-fail', !isClear);
+
+    this.repStatusStampEl.textContent = isClear ? 'CLEAR' : 'FAIL';
+    this.repStatusStampEl.classList.toggle('stamp-clear', isClear);
+    this.repStatusStampEl.classList.toggle('stamp-fail', !isClear);
+
+    if (isClear) {
+      this.repEyebrowEl.textContent = '✦ ALL 4 STAGES CONQUERED ✦';
       this.repEyebrowEl.style.color = '#ffd13b';
-      this.repTitleEl.textContent = `FINAL STAGE CONQUERED IN ${summary.timeElapsedSec}s!`;
-      this.repSubtitleEl.textContent = `You actually survived all 4 stages of Mt. Timeline (+10,000 Clear Bonus included!). Screenshot this and flex on your moots!`;
+      this.repTitleEl.textContent = 'ISEKAI GODDESS APPROVED!';
+      this.repSubtitleEl.textContent = `Finished all 4 stages in ${summary.timeElapsedSec}s (${summary.timeRemainingSec}s left on the clock).`;
     } else if (summary.outcome === 'cliff_fall') {
-      this.repEyebrowEl.textContent = `☠ WIPEOUT ON ${summary.stageLabel} (${summary.stageNumber}/4) ☠`;
+      this.repEyebrowEl.textContent = `☠ ${summary.stageLabel} (${summary.stageNumber}/4) • ${summary.progressPct}% ☠`;
       this.repEyebrowEl.style.color = '#ff2a55';
-      this.repTitleEl.textContent = 'TRUCK-KUN GOT ISEKAI\'D!!';
-      this.repSubtitleEl.textContent = `Reached ${summary.stageLabel} (${summary.sectorReached}, ${summary.progressPct}%) in ${summary.timeElapsedSec}s before flying off the cliff! Press SPACE or R to instant-retry.`;
+      this.repTitleEl.textContent = 'CLIFF WIPEOUT';
+      this.repSubtitleEl.textContent = `Flew off the cliff in ${summary.sectorReached} after ${summary.timeElapsedSec}s. Clear Stage 4 to meet the Goddess!`;
     } else {
-      this.repEyebrowEl.textContent = `⏱ TIME OVER ON ${summary.stageLabel} (${summary.stageNumber}/4) ⏱`;
+      this.repEyebrowEl.textContent = `⏱ ${summary.stageLabel} (${summary.stageNumber}/4) • ${summary.progressPct}% ⏱`;
       this.repEyebrowEl.style.color = '#ffd13b';
-      this.repTitleEl.textContent = 'TIMELINE EXPIRED';
-      this.repSubtitleEl.textContent = `Made it to ${summary.stageLabel} (${summary.sectorReached}, ${summary.progressPct}%). Hit the checkpoint portal to extend your time!`;
+      this.repTitleEl.textContent = 'TIME OVER';
+      this.repSubtitleEl.textContent = `Ran out of time in ${summary.sectorReached}. Reach the checkpoint portal faster!`;
     }
 
-    this.repScoreEl.textContent = summary.score.toLocaleString();
-    this.repCountEl.textContent = String(summary.isekaiCount);
-    this.repComboEl.textContent = `x${summary.maxCombo}`;
-    this.repSpeedEl.textContent = `${summary.topSpeedKmh} km/h`;
+    const bd = summary.breakdown;
+    this.repGradeEl.textContent = summary.grade;
+    this.repScoreEl.textContent = `${bd.totalScore.toLocaleString()} PTS`;
 
-    this.repLogEl.innerHTML = '';
-    if (summary.events.length === 0) {
-      const li = document.createElement('li');
-      li.textContent = 'Zero moots isekai\'d. Too cautious (or too busy flying off cliffs)!';
-      this.repLogEl.appendChild(li);
-    } else {
-      for (const ev of summary.events.slice(-10).reverse()) {
-        const li = document.createElement('li');
-        const badge = ev.wasCliffEdge ? ' ★CLIFF' : '';
-        li.innerHTML = `<span class="log-handle">${escapeHtml(ev.moot.handle)}${badge}</span> — ${escapeHtml(ev.animeTitle)} <span class="log-pts">+${ev.points.toLocaleString()}</span>`;
-        this.repLogEl.appendChild(li);
-      }
-    }
+    this.bdMootsMetaEl.textContent = `${summary.isekaiCount} moot${summary.isekaiCount === 1 ? '' : 's'} • max x${summary.maxCombo} combo`;
+    this.bdMootsPtsEl.textContent = `+${bd.mootPoints.toLocaleString()}`;
+
+    this.bdDriftMetaEl.textContent = `${summary.driftSeconds.toFixed(1)}s drifted • max ${summary.maxSlipAngleDeg}° slip`;
+    this.bdDriftPtsEl.textContent = `+${bd.driftPoints.toLocaleString()}`;
+
+    this.bdSpeedMetaEl.textContent = `${summary.topSpeedKmh} km/h × 25 pts`;
+    this.bdSpeedPtsEl.textContent = `+${bd.speedBonus.toLocaleString()}`;
+
+    this.bdTimeMetaEl.textContent = isClear
+      ? `${summary.timeElapsedSec}s run • ${summary.timeRemainingSec}s left × 150 pts`
+      : `${summary.timeElapsedSec}s run • Clear Stage 4 for Time Bonus`;
+    this.bdTimePtsEl.textContent = `+${bd.timeBonus.toLocaleString()}`;
+
+    const checkpointsHit = isClear ? 4 : Math.max(0, summary.stageNumber - 1);
+    this.bdClearMetaEl.textContent = isClear
+      ? '3 Checkpoints + 10,000 ALL CLEAR Bonus'
+      : checkpointsHit > 0
+        ? `${checkpointsHit} checkpoint${checkpointsHit === 1 ? '' : 's'} cleared`
+        : 'No checkpoints cleared yet';
+    this.bdClearPtsEl.textContent = `+${bd.clearBonus.toLocaleString()}`;
   }
 
   private drawMinimap(snap: TelemetrySnapshot): void {
@@ -424,35 +452,30 @@ export class HudController {
 
   private buildShareText(summary: RunSummary): string {
     const victims = Array.from(new Set(summary.events.map((e) => e.moot.handle))).slice(0, 4);
-    const victimLine = victims.length > 0 ? `Victims: ${victims.join(', ')}\n` : '';
-    const highlight = summary.events[summary.events.length - 1]?.animeTitle;
-    const highlightLine = highlight ? `Latest: "${highlight}"\n` : '';
+    const victimLine = victims.length > 0 ? `Moots hit: ${victims.join(', ')}\n` : '';
 
     if (summary.outcome === 'cleared') {
       return (
-        `🏆🚚💨 I ACTUALLY BEAT ALL 4 STAGES of TRUCK-KUN: ISEKAI STAGE in ${summary.timeElapsedSec}s and isekai'd ${summary.isekaiCount} moots at ${summary.topSpeedKmh} km/h!\n` +
-        `Score: ${summary.score.toLocaleString()} (Max Combo x${summary.maxCombo})\n` +
+        `🏆✨ [CLEAR — RANK ${summary.grade}] Met the Isekai Goddess after beating all 4 stages in ${summary.timeElapsedSec}s!\n` +
+        `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift | ${summary.topSpeedKmh} km/h\n` +
         victimLine +
-        highlightLine +
         `Play: https://isekai.meme #TruckKun #IsekaiStage`
       );
     }
 
     if (summary.outcome === 'cliff_fall') {
       return (
-        `🚚💥 Made it to ${summary.stageLabel} (${summary.stageNumber}/4, ${summary.progressPct}%) and isekai'd ${summary.isekaiCount} moots before flying off a cliff at ${summary.topSpeedKmh} km/h!\n` +
-        `Score: ${summary.score.toLocaleString()} (Max Combo x${summary.maxCombo})\n` +
+        `🚚💥 [FAIL — RANK ${summary.grade}] Flew off a cliff on ${summary.stageLabel} (${summary.stageNumber}/4, ${summary.progressPct}%)!\n` +
+        `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift | ${summary.topSpeedKmh} km/h\n` +
         victimLine +
-        highlightLine +
         `Play: https://isekai.meme #TruckKun #IsekaiStage`
       );
     }
 
     return (
-      `🚚⏱ Reached ${summary.stageLabel} (${summary.stageNumber}/4, ${summary.progressPct}%) and isekai'd ${summary.isekaiCount} moots at ${summary.topSpeedKmh} km/h!\n` +
-      `Score: ${summary.score.toLocaleString()} (Max Combo x${summary.maxCombo})\n` +
+      `🚚⏱ [FAIL] Reached ${summary.stageLabel} (${summary.stageNumber}/4, ${summary.progressPct}%) — Rank ${summary.grade}\n` +
+      `Score: ${summary.score.toLocaleString()} | ${summary.isekaiCount} moots | ${summary.driftSeconds}s drift | ${summary.topSpeedKmh} km/h\n` +
       victimLine +
-      highlightLine +
       `Play: https://isekai.meme #TruckKun #IsekaiStage`
     );
   }
@@ -496,12 +519,4 @@ export class HudController {
       this.menuLbList.appendChild(li);
     }
   }
-}
-
-function escapeHtml(str: string): string {
-  return str
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
 }
