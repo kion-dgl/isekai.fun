@@ -642,18 +642,19 @@ export class GameEngine {
     const totalScore =
       this.mootPoints + driftPoints + speedBonus + timeBonus + this.clearBonusPoints;
 
+    // S / S+ are exclusively awarded for clearing all 4 stages!
     const grade: RunSummary['grade'] =
-      outcome === 'cleared' && totalScore >= 160000
-        ? 'S+'
-        : outcome === 'cleared' || totalScore >= 100000
-          ? 'S'
-          : totalScore >= 55000
-            ? 'A'
-            : totalScore >= 25000
-              ? 'B'
-              : totalScore >= 10000
-                ? 'C'
-                : 'D';
+      outcome === 'cleared'
+        ? totalScore >= 160000
+          ? 'S+'
+          : 'S'
+        : totalScore >= 85000
+          ? 'A'
+          : totalScore >= 40000
+            ? 'B'
+            : totalScore >= 15000
+              ? 'C'
+              : 'D';
 
     this.callbacks.onRunComplete({
       mode: this.mode,

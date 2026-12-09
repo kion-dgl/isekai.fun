@@ -307,21 +307,6 @@ export class HudController {
       const url = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}`;
       window.open(url, '_blank', 'noopener,noreferrer');
     });
-
-    const copyBtn = document.getElementById('btn-copy-report')!;
-    copyBtn.addEventListener('click', async () => {
-      if (!this.lastSummary) return;
-      const text = this.buildShareText(this.lastSummary);
-      try {
-        await navigator.clipboard.writeText(text);
-        copyBtn.textContent = 'COPIED!';
-        setTimeout(() => {
-          copyBtn.textContent = 'COPY SCORE';
-        }, 1400);
-      } catch {
-        copyBtn.textContent = 'COPY FAILED';
-      }
-    });
   }
 
   private bindTouchControls(): void {
@@ -500,13 +485,13 @@ export class HudController {
     } else if (summary.outcome === 'cliff_fall') {
       this.repEyebrowEl.textContent = `☠ ${summary.stageLabel} (${summary.stageNumber}/4) • ${summary.progressPct}% ☠`;
       this.repEyebrowEl.style.color = '#ff2a55';
-      this.repTitleEl.textContent = 'CLIFF WIPEOUT';
-      this.repSubtitleEl.textContent = `Flew off the cliff in ${summary.sectorReached} after ${summary.timeElapsedSec}s. Clear Stage 4 to meet the Goddess!`;
+      this.repTitleEl.textContent = 'MISSION FAILED';
+      this.repSubtitleEl.textContent = `Flew off the cliff in ${summary.sectorReached} after ${summary.timeElapsedSec}s. Clear Final Stage to earn S Rank & meet the Goddess!`;
     } else {
       this.repEyebrowEl.textContent = `⏱ ${summary.stageLabel} (${summary.stageNumber}/4) • ${summary.progressPct}% ⏱`;
       this.repEyebrowEl.style.color = '#ffd13b';
-      this.repTitleEl.textContent = 'TIME OVER';
-      this.repSubtitleEl.textContent = `Ran out of time in ${summary.sectorReached}. Reach the checkpoint portal faster!`;
+      this.repTitleEl.textContent = 'MISSION FAILED';
+      this.repSubtitleEl.textContent = `Time expired in ${summary.sectorReached} after ${summary.timeElapsedSec}s. Clear Final Stage to earn S Rank!`;
     }
 
     const bd = summary.breakdown;
