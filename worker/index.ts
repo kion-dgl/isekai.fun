@@ -365,7 +365,7 @@ async function buildLeaderboardPayload(db: D1Database, currentUserId: string | n
     ? results.find((r) => r.x_user_id === currentUserId) ?? null
     : null;
 
-  // If user is ranked outside top 50, still fetch their exact rank!
+  // If user is ranked outside top 100, still fetch their exact rank!
   if (currentUserId && !myEntry) {
     const userBest = await db
       .prepare(
@@ -393,8 +393,45 @@ async function buildLeaderboardPayload(db: D1Database, currentUserId: string | n
     }
   }
 
+  // Compute 5-place ranking neighborhood around the player (Top 5 if rank <= 5, else rank-2..rank+2)
+  let aroundMe: LeaderboardRow[] = results.slice(0, 5);
+  if (myEntry && totalPlayers > 0) {
+    const r = myEntry.rank;
+    const startRank = r <= 5 ? 1 : Math.max(1, Math.min(r - 2, Math.max(1, totalPlayers - 4)));
+    const endRank = startRank + 4;
+    if (endRank <= results.length) {
+      aroundMe = results.slice(startRank - 1, endRank);
+    } else {
+      const windowRes = await db
+        .prepare(
+          `WITH best_per_user AS (
+             SELECT
+               x_user_id, x_handle, x_display_name, x_avatar_url,
+               score, grade, outcome, stage_number, stage_label,
+               isekai_count, top_speed_kmh, drift_seconds, time_elapsed_sec, created_at,
+               ROW_NUMBER() OVER (PARTITION BY x_user_id ORDER BY score DESC, created_at ASC) AS user_rn
+             FROM leaderboard
+           ),
+           ordered AS (
+             SELECT
+               ROW_NUMBER() OVER (ORDER BY score DESC, created_at ASC) AS rank,
+               x_user_id, x_handle, x_display_name, x_avatar_url, score, grade, outcome,
+               stage_number, stage_label, isekai_count, top_speed_kmh, drift_seconds,
+               time_elapsed_sec, created_at
+             FROM best_per_user
+             WHERE user_rn = 1
+           )
+           SELECT * FROM ordered WHERE rank BETWEEN ? AND ? ORDER BY rank ASC`
+        )
+        .bind(startRank, endRank)
+        .all<LeaderboardRow>();
+      aroundMe = windowRes.results;
+    }
+  }
+
   return {
     entries: results,
+    aroundMe,
     totalPlayers,
     myEntry,
     cutoffTop10: results.length >= 10 ? results[9].score : 0,
@@ -486,8 +523,13 @@ async function handleLeaderboardSubmit(request: Request, env: Env): Promise<Resp
   const rank = payload.myEntry?.rank ?? 1;
   const totalPlayers = payload.totalPlayers;
 
-  // Find the exact rival 1 rank above the player for delicious rage-bait motivation!
-  const rivalRow = rank > 1 ? payload.entries.find((e) => e.rank === rank - 1) ?? null : null;
+  // Find the exact rival 1 rank above the player (checking both top-100 and aroundMe!)
+  const rivalRow =
+    rank > 1
+      ? payload.aroundMe.find((e) => e.rank === rank - 1) ??
+        payload.entries.find((e) => e.rank === rank - 1) ??
+        null
+      : null;
   const nextRival = rivalRow
     ? {
         handle: rivalRow.x_handle,

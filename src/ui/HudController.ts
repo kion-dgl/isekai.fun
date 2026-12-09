@@ -99,10 +99,18 @@ export class HudController {
   private readonly bdClearPtsEl = document.getElementById('bd-clear-pts')!;
 
   private readonly pbBannerEl = document.getElementById('pb-banner')!;
+  private readonly reportRankBoxEl = document.getElementById('report-rank-box')!;
+  private readonly reportRankTitleEl = document.getElementById('report-rank-title')!;
+  private readonly reportRankSubEl = document.getElementById('report-rank-sub')!;
+  private readonly reportRankListEl = document.getElementById('report-rank-list')!;
   private readonly lbCtaBoxEl = document.getElementById('lb-cta-box')!;
   private readonly lbCtaTextEl = document.getElementById('lb-cta-text')!;
   private readonly claimXBtn = document.getElementById('btn-claim-x')!;
   private readonly tweetDraftBoxEl = document.getElementById('tweet-draft-box')!;
+  private readonly twAvatarEl = document.getElementById('tw-avatar') as HTMLImageElement;
+  private readonly twAvatarFallbackEl = document.getElementById('tw-avatar-fallback')!;
+  private readonly twDisplayNameEl = document.getElementById('tw-display-name')!;
+  private readonly twHandleRowEl = document.getElementById('tw-handle-row')!;
   private readonly tweetPreviewTextEl = document.getElementById('tweet-preview-text')!;
   private readonly tweetDraftInput = document.getElementById('tweet-draft-input') as HTMLTextAreaElement;
   private readonly editTweetBtn = document.getElementById('btn-edit-tweet')!;
@@ -354,13 +362,13 @@ export class HudController {
       if (this.isEditingTweet) {
         this.tweetDraftInput.focus();
       } else {
-        this.tweetPreviewTextEl.textContent = this.tweetDraftInput.value;
+        this.renderTweetPreviewText(this.tweetDraftInput.value);
       }
     });
 
     this.tweetDraftInput.addEventListener('input', () => {
       this.userEditedTweet = true;
-      this.tweetPreviewTextEl.textContent = this.tweetDraftInput.value;
+      this.renderTweetPreviewText(this.tweetDraftInput.value);
     });
 
     this.tabCardBtn.addEventListener('click', () => this.selectMediaTab('card'));
@@ -371,7 +379,47 @@ export class HudController {
   private setTweetText(text: string): void {
     if (this.userEditedTweet) return;
     this.tweetDraftInput.value = text;
-    this.tweetPreviewTextEl.textContent = text;
+    this.renderTweetPreviewText(text);
+  }
+
+  private renderTweetAuthor(): void {
+    if (this.currentUser) {
+      this.twDisplayNameEl.textContent = this.currentUser.displayName || `@${this.currentUser.handle}`;
+      this.twHandleRowEl.textContent = `@${this.currentUser.handle} · Just now`;
+      if (this.currentUser.avatarUrl) {
+        this.twAvatarEl.src = `/api/avatar?url=${encodeURIComponent(this.currentUser.avatarUrl)}`;
+        this.twAvatarEl.classList.remove('hidden');
+        this.twAvatarFallbackEl.classList.add('hidden');
+      } else {
+        this.twAvatarEl.classList.add('hidden');
+        this.twAvatarFallbackEl.classList.remove('hidden');
+      }
+    } else {
+      this.twDisplayNameEl.textContent = 'Truck-kun Driver';
+      this.twHandleRowEl.textContent = '@you · Just now';
+      this.twAvatarEl.classList.add('hidden');
+      this.twAvatarFallbackEl.classList.remove('hidden');
+    }
+  }
+
+  private renderTweetPreviewText(text: string): void {
+    this.tweetPreviewTextEl.innerHTML = '';
+    const tokenRe = /(@[A-Za-z0-9_]+|https?:\/\/\S+|\bisekai\.meme\b)/g;
+    let lastIdx = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tokenRe.exec(text)) !== null) {
+      if (match.index > lastIdx) {
+        this.tweetPreviewTextEl.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+      }
+      const span = document.createElement('span');
+      span.className = 'tw-link';
+      span.textContent = match[0];
+      this.tweetPreviewTextEl.appendChild(span);
+      lastIdx = match.index + match[0].length;
+    }
+    if (lastIdx < text.length) {
+      this.tweetPreviewTextEl.appendChild(document.createTextNode(text.slice(lastIdx)));
+    }
   }
 
   private selectMediaTab(tab: 'card' | 'highlight' | 'full'): void {
@@ -714,7 +762,7 @@ export class HudController {
     this.stageBannerEl.classList.remove('pop');
     void this.stageBannerEl.offsetWidth;
     this.stageBannerEl.classList.add('pop');
-    this.stageBannerTimer = 3.1;
+    this.stageBannerTimer = 2.1;
   }
 
   public onCliffFallStart(): void {
@@ -864,6 +912,7 @@ export class HudController {
         ? `${checkpointsHit} checkpoint${checkpointsHit === 1 ? '' : 's'} cleared`
         : 'No checkpoints cleared yet';
     this.bdClearPtsEl.textContent = `+${bd.clearBonus.toLocaleString()}`;
+    this.renderTweetAuthor();
     this.setTweetText(this.buildShareText(summary));
     void this.refreshScoreCardImage(summary);
 
@@ -898,6 +947,7 @@ export class HudController {
   private async evaluateLeaderboardForRun(summary: RunSummary): Promise<void> {
     this.lbCtaBoxEl.classList.add('hidden');
     this.claimXBtn.classList.add('hidden');
+    this.reportRankBoxEl.classList.add('hidden');
     this.lastRunRank = null;
     if (summary.score <= 0) return;
 
@@ -913,6 +963,13 @@ export class HudController {
           rivalHandle: submitted.nextRival?.handle,
           pointsBehind: submitted.nextRival?.pointsBehind,
         };
+
+        // 5-place ranking neighborhood (Top 5 if rank <= 5, else 2 above + You + 2 below)
+        const windowRows =
+          submitted.aroundMe && submitted.aroundMe.length > 0
+            ? submitted.aroundMe
+            : this.sliceFiveAroundRank(submitted.entries, submitted.rank);
+        this.renderReportRankWindow(windowRows, submitted.rank, submitted.totalPlayers, false);
 
         const tierTag = this.getRankTierTag(submitted.rank);
         this.lbCtaBoxEl.classList.remove('hidden');
@@ -953,6 +1010,39 @@ export class HudController {
       pointsBehind: rival ? Math.max(1, rival.score - summary.score) : undefined,
     };
 
+    // Build projected 5-place ranking neighborhood with guest's live run inserted!
+    const projectedEntry: GlobalLeaderboardEntry = {
+      rank: projectedRank,
+      x_user_id: '__guest_you__',
+      x_handle: 'YOU',
+      x_display_name: 'YOU (Guest)',
+      x_avatar_url: null,
+      score: summary.score,
+      grade: summary.grade,
+      outcome: summary.outcome,
+      stage_number: summary.stageNumber,
+      stage_label: summary.stageLabel,
+      isekai_count: summary.isekaiCount,
+      top_speed_kmh: summary.topSpeedKmh,
+      drift_seconds: summary.driftSeconds,
+      time_elapsed_sec: summary.timeElapsedSec,
+      created_at: summary.dateIso,
+    };
+    const combined: GlobalLeaderboardEntry[] = [];
+    let inserted = false;
+    for (const e of lb.entries) {
+      if (!inserted && summary.score >= e.score) {
+        combined.push(projectedEntry);
+        inserted = true;
+      }
+      combined.push({ ...e, rank: inserted ? e.rank + 1 : e.rank });
+    }
+    if (!inserted) {
+      combined.push(projectedEntry);
+    }
+    const guestWindow = this.sliceFiveAroundRank(combined, projectedRank);
+    this.renderReportRankWindow(guestWindow, projectedRank, projectedTotal, true);
+
     const tierTag = this.getRankTierTag(projectedRank);
     this.lbCtaBoxEl.classList.remove('hidden');
     this.claimXBtn.classList.remove('hidden');
@@ -960,6 +1050,103 @@ export class HudController {
     this.lbCtaTextEl.textContent = `${tierTag} OF ${projectedTotal}! Sign in with X to lock your rank, crown & add your moots to the road!`;
     this.setTweetText(this.buildShareText(summary));
     void this.refreshScoreCardImage(summary);
+  }
+
+  private sliceFiveAroundRank(
+    ordered: GlobalLeaderboardEntry[],
+    myRank: number
+  ): GlobalLeaderboardEntry[] {
+    if (ordered.length <= 5) return ordered;
+    if (myRank <= 5) return ordered.slice(0, 5);
+    const startIdx = Math.max(0, Math.min(myRank - 3, ordered.length - 5));
+    return ordered.slice(startIdx, startIdx + 5);
+  }
+
+  private renderReportRankWindow(
+    rows: GlobalLeaderboardEntry[],
+    myRank: number,
+    totalPlayers: number,
+    isProjected: boolean
+  ): void {
+    if (rows.length === 0) {
+      this.reportRankBoxEl.classList.add('hidden');
+      return;
+    }
+
+    this.reportRankBoxEl.classList.remove('hidden');
+    this.reportRankTitleEl.textContent =
+      myRank <= 5
+        ? isProjected
+          ? '🏆 PROJECTED TOP 5'
+          : '🏆 TOP 5 GLOBAL'
+        : isProjected
+          ? `🏆 PROJECTED RANK #${myRank}`
+          : `🏆 AROUND YOUR RANK (#${myRank})`;
+    this.reportRankSubEl.textContent = `${totalPlayers.toLocaleString()} driver${totalPlayers === 1 ? '' : 's'}`;
+
+    this.reportRankListEl.innerHTML = '';
+    for (const row of rows) {
+      const isMe = isProjected
+        ? row.x_user_id === '__guest_you__'
+        : this.currentUser?.id === row.x_user_id;
+
+      const li = document.createElement('li');
+      li.className = 'rr-row';
+      if (row.rank <= 3) li.classList.add('rr-top3');
+      if (isMe) li.classList.add(isProjected ? 'rr-me-guest' : 'rr-me');
+
+      const left = document.createElement('span');
+      left.className = 'rr-left';
+
+      const rankSpan = document.createElement('span');
+      rankSpan.className = 'rr-rank';
+      rankSpan.textContent = `#${row.rank}`;
+      left.appendChild(rankSpan);
+
+      if (row.rank <= 3) {
+        const crown = document.createElement('span');
+        crown.className = `crown crown-${row.rank === 1 ? 'gold' : row.rank === 2 ? 'silver' : 'bronze'}`;
+        crown.textContent = '👑';
+        left.appendChild(crown);
+      }
+
+      if (row.x_avatar_url) {
+        const img = document.createElement('img');
+        img.className = 'rr-avatar';
+        img.src = `/api/avatar?url=${encodeURIComponent(row.x_avatar_url)}`;
+        img.alt = '';
+        left.appendChild(img);
+      }
+
+      const handle = document.createElement('span');
+      handle.className = 'rr-handle';
+      handle.textContent = isProjected && isMe ? 'YOU' : `@${row.x_handle}`;
+      left.appendChild(handle);
+
+      if (isMe) {
+        const pill = document.createElement('span');
+        pill.className = isProjected ? 'rr-you-pill rr-you-guest' : 'rr-you-pill';
+        pill.textContent = isProjected ? 'UNCLAIMED' : 'YOU';
+        left.appendChild(pill);
+      }
+
+      const right = document.createElement('span');
+      right.className = 'rr-right';
+
+      const grade = document.createElement('span');
+      grade.className = 'lb-grade';
+      grade.textContent = row.grade;
+      right.appendChild(grade);
+
+      const pts = document.createElement('strong');
+      pts.className = 'rr-pts';
+      pts.textContent = `${row.score.toLocaleString()}`;
+      right.appendChild(pts);
+
+      li.appendChild(left);
+      li.appendChild(right);
+      this.reportRankListEl.appendChild(li);
+    }
   }
 
   private async refreshLeaderboard(): Promise<void> {
