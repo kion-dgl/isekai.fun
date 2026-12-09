@@ -1186,21 +1186,34 @@ export class TougeTrack {
     const cx = endCenter.x;
 
     const cityBlocks: Array<[number, number, number, number, number, number]> = [
-      [cx - 32, -2, 330, 18, 48, 22],
-      [cx - 34, -2, 375, 22, 62, 24],
-      [cx - 33, -2, 425, 20, 54, 24],
-      [cx + 32, -2, 332, 20, 56, 22],
-      [cx + 34, -2, 382, 24, 70, 26],
+      [cx - 32, -2, 336, 18, 48, 22],
+      [cx - 34, -2, 380, 22, 62, 24],
+      [cx - 33, -2, 428, 20, 54, 24],
+      [cx + 32, -2, 336, 20, 56, 22],
+      [cx + 34, -2, 384, 24, 70, 26],
       [cx + 32, -2, 430, 20, 48, 24],
-      [-75, -35, 240, 34, 88, 34],
-      [-120, -35, 310, 42, 110, 42],
+      [-185, -35, 250, 34, 88, 34],
+      [-220, -35, 340, 42, 110, 42],
       [215, -35, 320, 38, 95, 38],
       [255, -35, 220, 32, 82, 32],
-      [-85, -35, 95, 36, 75, 36],
+      [-195, -35, 110, 36, 75, 36],
       [240, -35, -30, 44, 72, 44],
     ];
 
+    const isClearOfRoad = (bx: number, bz: number, halfFootprint: number): boolean => {
+      const minClearanceSq = Math.pow(halfFootprint + this.shoulderHalfWidth + 8, 2);
+      for (let i = 0; i < this.samples.length; i += 2) {
+        const c = this.samples[i].center;
+        const dx = bx - c.x;
+        const dz = bz - c.z;
+        if (dx * dx + dz * dz < minClearanceSq) return false;
+      }
+      return true;
+    };
+
     cityBlocks.forEach(([x, yBase, z, w, h, d], idx) => {
+      if (!isClearOfRoad(x, z, Math.max(w, d) * 0.55)) return;
+
       const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), facadeMats[idx % facadeMats.length]);
       b.position.set(x, yBase + h / 2, z);
       this.group.add(b);
