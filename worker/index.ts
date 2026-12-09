@@ -859,25 +859,24 @@ interface MootsPoolRow {
 }
 
 async function handleDefaultMootsPool(env: Env): Promise<Response> {
-  let { results } = await env.DB.prepare(
-    'SELECT handle, display_name, avatar_url, accent_color, times_isekaid FROM moots_pool ORDER BY updated_at DESC LIMIT 60'
-  ).all<MootsPoolRow>();
+  const countBefore = await env.DB.prepare('SELECT COUNT(*) AS total FROM moots_pool').first<{
+    total: number;
+  }>();
 
-  // Auto-seed from @WagieWeeb's real moots on first load!
-  if (results.length === 0) {
+  // Auto-seed (or upgrade legacy <=45-cap seed) from @WagieWeeb's real moots!
+  if ((countBefore?.total ?? 0) < 60 && env.TWITTERAPI_IO_KEY) {
     const seedHandle = (env.DEFAULT_SEED_HANDLE || 'WagieWeeb').replace(/^@+/, '');
-    await fetchAndCacheMootsForHandle(env, seedHandle, false);
-    const recheck = await env.DB.prepare(
-      'SELECT handle, display_name, avatar_url, accent_color, times_isekaid FROM moots_pool ORDER BY updated_at DESC LIMIT 60'
-    ).all<MootsPoolRow>();
-    results = recheck.results;
+    await fetchAndCacheMootsForHandle(env, seedHandle, (countBefore?.total ?? 0) > 0);
   }
+
+  const { results } = await env.DB.prepare(
+    'SELECT handle, display_name, avatar_url, accent_color, times_isekaid FROM moots_pool ORDER BY RANDOM() LIMIT 240'
+  ).all<MootsPoolRow>();
 
   const countRow = await env.DB.prepare('SELECT COUNT(*) AS total FROM moots_pool').first<{
     total: number;
   }>();
 
-  // Shuffle slightly so every run mixes up who's standing on the cliff edges!
   const moots: CachedMoot[] = results.map((r) => ({
     handle: r.handle,
     displayName: r.display_name,
@@ -911,6 +910,29 @@ async function handleFetchMoots(request: Request, url: URL, env: Env): Promise<R
     return json({ error: result.error }, result.status ?? 500);
   }
 
+  // Keep user's personal moots FIRST, then top up with unique accounts from the community pool
+  // so every 4-stage run (~178 slots) has 100% unique people with zero repeats!
+  const combined: CachedMoot[] = [...result.moots];
+  if (combined.length < 210) {
+    const seen = new Set(combined.map((m) => m.handle.replace(/^@+/, '').toLowerCase()));
+    seen.add(rawHandle.toLowerCase());
+    const extraRes = await env.DB.prepare(
+      'SELECT handle, display_name, avatar_url, accent_color, times_isekaid FROM moots_pool ORDER BY RANDOM() LIMIT 240'
+    ).all<MootsPoolRow>();
+    for (const r of extraRes.results) {
+      const key = r.handle.replace(/^@+/, '').toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push({
+        handle: r.handle,
+        displayName: r.display_name,
+        avatarUrl: r.avatar_url,
+        accentColor: r.accent_color,
+      });
+      if (combined.length >= 220) break;
+    }
+  }
+
   const countRow = await env.DB.prepare('SELECT COUNT(*) AS total FROM moots_pool').first<{
     total: number;
   }>();
@@ -919,8 +941,8 @@ async function handleFetchMoots(request: Request, url: URL, env: Env): Promise<R
     targetHandle: rawHandle,
     source: result.source,
     isMutuals: result.isMutuals,
-    moots: result.moots,
-    totalPoolCount: countRow?.total ?? result.moots.length,
+    moots: combined,
+    totalPoolCount: countRow?.total ?? combined.length,
   });
 }
 
@@ -946,13 +968,15 @@ async function fetchAndCacheMootsForHandle(
 
     if (cached && Date.now() - cached.updated_at < MOOT_CACHE_TTL_MS) {
       const moots = JSON.parse(cached.moots_json) as CachedMoot[];
-      // Ensure cached moots are also reflected in moots_pool
-      await upsertIntoMootsPool(env.DB, moots, handleLower);
-      return {
-        moots,
-        isMutuals: Boolean(cached.is_mutuals),
-        source: 'cache',
-      };
+      // Automatically upgrade legacy <=36-capped cache entries to the full ~240 unique roster!
+      if (moots.length > 40) {
+        await upsertIntoMootsPool(env.DB, moots, handleLower);
+        return {
+          moots,
+          isMutuals: Boolean(cached.is_mutuals),
+          source: 'cache',
+        };
+      }
     }
   }
 
@@ -998,16 +1022,16 @@ async function fetchAndCacheMootsForHandle(
     }
   }
 
-  // Prefer true mutuals; top up from followings and followers so even small accounts get a full relevant roster!
+  // Prefer true mutuals; top up from all returned followings & followers (up to 240 unique accounts, zero extra API calls!)
   const isMutuals = mutuals.length >= 6;
-  const seen = new Set<string>();
+  const seen = new Set<string>([handleLower]);
   const combined: TwitterApiUser[] = [];
   for (const u of [...mutuals, ...nonMutualFollowings, ...followers]) {
     const h = extractHandle(u)?.toLowerCase();
     if (!h || seen.has(h)) continue;
     seen.add(h);
     combined.push(u);
-    if (combined.length >= 36) break;
+    if (combined.length >= 240) break;
   }
 
   const moots: CachedMoot[] = combined
@@ -1048,21 +1072,25 @@ async function upsertIntoMootsPool(
 ): Promise<void> {
   if (moots.length === 0) return;
   const now = Date.now();
-  const stmts = moots.map((m) => {
-    const cleanHandle = m.handle.startsWith('@') ? m.handle : `@${m.handle}`;
-    const lower = cleanHandle.slice(1).toLowerCase();
-    return db
-      .prepare(
-        `INSERT INTO moots_pool (handle_lower, handle, display_name, avatar_url, accent_color, added_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(handle_lower) DO UPDATE SET
-           display_name = excluded.display_name,
-           avatar_url = COALESCE(excluded.avatar_url, moots_pool.avatar_url),
-           updated_at = excluded.updated_at`
-      )
-      .bind(lower, cleanHandle, m.displayName, m.avatarUrl, m.accentColor, addedBy, now);
-  });
-  await db.batch(stmts);
+  const CHUNK_SIZE = 50;
+  for (let i = 0; i < moots.length; i += CHUNK_SIZE) {
+    const chunk = moots.slice(i, i + CHUNK_SIZE);
+    const stmts = chunk.map((m) => {
+      const cleanHandle = m.handle.startsWith('@') ? m.handle : `@${m.handle}`;
+      const lower = cleanHandle.slice(1).toLowerCase();
+      return db
+        .prepare(
+          `INSERT INTO moots_pool (handle_lower, handle, display_name, avatar_url, accent_color, added_by, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(handle_lower) DO UPDATE SET
+             display_name = excluded.display_name,
+             avatar_url = COALESCE(excluded.avatar_url, moots_pool.avatar_url),
+             updated_at = excluded.updated_at`
+        )
+        .bind(lower, cleanHandle, m.displayName, m.avatarUrl, m.accentColor, addedBy, now);
+    });
+    await db.batch(stmts);
+  }
 }
 
 async function fetchTwitterApiList(

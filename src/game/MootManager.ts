@@ -56,7 +56,10 @@ export class MootManager {
   private moots: MootEntity[] = [];
   private portals: IsekaiPortalFx[] = [];
   private droplets: BloodDroplet[] = [];
-  private roster: MootProfile[] = [];
+  private runDeck: MootProfile[] = [];
+  private deckCursor = 0;
+  private usedHandlesThisRun = new Set<string>();
+  private devProfileCache: MootProfile = WAGIEWEEB_CAMEO_PROFILE;
 
   private readonly portalRingGeo = new THREE.TorusGeometry(2.1, 0.22, 10, 28);
   private readonly portalBeamGeo = new THREE.CylinderGeometry(1.75, 2.35, 38, 16, 1, true);
@@ -80,20 +83,91 @@ export class MootManager {
     this.track = track;
   }
 
+  private shuffleInPlace<T>(arr: T[]): T[] {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  }
+
+  /**
+   * Builds a deduplicated, shuffled deck for an entire 4-stage run (~178 slots)
+   * keeping the player's closest personal moots prioritized in the first band
+   * while guaranteeing NO repeats across Stage 1 -> 2 -> 3 -> 4!
+   */
+  public resetRunDeck(profiles: MootProfile[]): void {
+    this.usedHandlesThisRun.clear();
+    this.deckCursor = 0;
+
+    const existingDev = profiles.find((p) => isDevCameoHandle(p.handle));
+    this.devProfileCache = existingDev
+      ? {
+          ...WAGIEWEEB_CAMEO_PROFILE,
+          avatarUrl: existingDev.avatarUrl || WAGIEWEEB_CAMEO_PROFILE.avatarUrl,
+        }
+      : WAGIEWEEB_CAMEO_PROFILE;
+
+    const seen = new Set<string>();
+    const unique: MootProfile[] = [];
+    for (const p of profiles) {
+      if (isDevCameoHandle(p.handle)) continue;
+      const key = p.handle.trim().replace(/^@+/, '').toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      unique.push(p);
+    }
+
+    const pool = unique.length > 0 ? unique : [...profiles];
+    // Shuffle in 2 priority bands: personal mutuals/followings (first 90) appear early,
+    // remaining unique moots fill Stages 3-4!
+    const primaryBand = this.shuffleInPlace(pool.slice(0, 90));
+    const secondaryBand = this.shuffleInPlace(pool.slice(90));
+    this.runDeck = [...primaryBand, ...secondaryBand];
+  }
+
+  private drawNextUniqueProfile(): MootProfile {
+    if (this.runDeck.length === 0) {
+      return WAGIEWEEB_CAMEO_PROFILE;
+    }
+    if (this.deckCursor >= this.runDeck.length) {
+      // Only wraps if total pool has fewer accounts than slots in a 4-stage run
+      this.shuffleInPlace(this.runDeck);
+      this.deckCursor = 0;
+    }
+    const picked = this.runDeck[this.deckCursor++];
+    this.usedHandlesThisRun.add(picked.handle.trim().replace(/^@+/, '').toLowerCase());
+    return picked;
+  }
+
   /**
    * Hot-swaps remaining active moots ahead of the player if their personal X moots
    * finish loading right after they clicked START RUN!
    */
   public hotSwapAhead(profiles: MootProfile[], currentTrackIndex: number): void {
-    const filtered = profiles.filter((p) => !isDevCameoHandle(p.handle));
-    const pool = filtered.length > 0 ? filtered : profiles;
-    if (pool.length === 0) return;
-    this.roster = pool;
+    const seen = new Set<string>(this.usedHandlesThisRun);
+    const fresh: MootProfile[] = [];
+    for (const p of profiles) {
+      if (isDevCameoHandle(p.handle)) continue;
+      const key = p.handle.trim().replace(/^@+/, '').toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      fresh.push(p);
+    }
+    if (fresh.length === 0) return;
+
+    const primaryBand = this.shuffleInPlace(fresh.slice(0, 90));
+    const secondaryBand = this.shuffleInPlace(fresh.slice(90));
+    this.runDeck = [...primaryBand, ...secondaryBand];
+    this.deckCursor = 0;
+
     let seed = 0;
     for (let i = 0; i < this.moots.length; i++) {
       const m = this.moots[i];
       if (m.state !== 'active' || m.isDevCameo || m.trackIndex <= currentTrackIndex + 10) continue;
-      const profile = pool[seed % pool.length];
+      const profile = this.drawNextUniqueProfile();
       seed++;
       this.group.remove(m.root);
       const replacement = this.createMootEntity(
@@ -109,17 +183,12 @@ export class MootManager {
     }
   }
 
-  public setRoster(profiles: MootProfile[]): void {
+  public populateStage(profiles: MootProfile[]): void {
     this.clearAll();
-    const nonDevProfiles = profiles.filter((p) => !isDevCameoHandle(p.handle));
-    this.roster = nonDevProfiles.length > 0 ? nonDevProfiles : profiles;
-    const existingDev = profiles.find((p) => isDevCameoHandle(p.handle));
-    const devProfile: MootProfile = existingDev
-      ? {
-          ...WAGIEWEEB_CAMEO_PROFILE,
-          avatarUrl: existingDev.avatarUrl || WAGIEWEEB_CAMEO_PROFILE.avatarUrl,
-        }
-      : WAGIEWEEB_CAMEO_PROFILE;
+    if (this.runDeck.length === 0) {
+      this.resetRunDeck(profiles);
+    }
+    const devProfile = this.devProfileCache;
 
     const N = this.track.samples.length;
     const stageNum = this.track.config.stageNumber;
@@ -133,7 +202,7 @@ export class MootManager {
       overrideProfile?: MootProfile
     ) => {
       const idx = THREE.MathUtils.clamp(trackIndex, 14, N - 10);
-      const profile = overrideProfile ?? this.roster[seed % this.roster.length];
+      const profile = overrideProfile ?? this.drawNextUniqueProfile();
       const entity = this.createMootEntity(profile, idx, lateral, isCliffEdge, patrolAmp, seed);
       seed++;
       this.moots.push(entity);

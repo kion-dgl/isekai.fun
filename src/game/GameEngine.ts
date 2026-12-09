@@ -281,7 +281,7 @@ export class GameEngine {
     this.physics.setTrack(this.track, carrySpeedMs);
     this.truck.clearTireStreaks();
     this.moots.setTrack(this.track);
-    this.moots.setRoster(this.currentRoster);
+    this.moots.populateStage(this.currentRoster);
     this.cliffGhosts.setStageMarkers(this.cliffFallsByStage[stageNum] ?? []);
     this.syncTruckTransform();
 
@@ -323,6 +323,8 @@ export class GameEngine {
     this.replayClock = 0;
     this.replaySampleAccum = 0;
 
+    // Shuffle a fresh unique deck once per run so Stages 1->4 never repeat the same moots!
+    this.moots.resetRunDeck(roster);
     this.loadStage(1, 0);
     this.timeRemaining = this.stageConfig.timeBonusSec;
     // Keep Eurobeat playing continuously without restarting on retries!
