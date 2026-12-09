@@ -569,7 +569,7 @@ export class HudController {
 
       const w = Math.max(1, window.innerWidth);
       const h = Math.max(1, window.innerHeight);
-      const brakeLineY = h * 0.75;
+      const brakeLineY = h * 0.8;
       const halfW = w * 0.5;
       const deadzone = 0.09; // ~9% deadzone around screen center so straight driving is effortless
       const fullLockSpan = 0.52; // full lock reached comfortably before screen bezel
