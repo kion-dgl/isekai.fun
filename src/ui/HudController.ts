@@ -272,11 +272,8 @@ export class HudController {
     document.getElementById('btn-start-arcade')!.addEventListener('click', () => {
       this.launch('downhill');
     });
-    document.getElementById('btn-start-free')!.addEventListener('click', () => {
-      this.launch('free');
-    });
     document.getElementById('btn-play-again')!.addEventListener('click', () => {
-      this.launch(this.lastMode);
+      this.launch('downhill');
     });
     document.getElementById('btn-menu')!.addEventListener('click', () => {
       this.reportOpen = false;
