@@ -275,21 +275,28 @@ async function handleXCallback(url: URL, env: Env, ctx: ExecutionContext): Promi
     exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
   };
 
-  // Snowball community pool: immediately add this player + pull their moots in the background!
+  // Immediately add this player + preload their personal moots into D1 BEFORE redirecting
+  // (with a 4.5s timeout cap so login never hangs if twitterapi.io is slow) so their moots
+  // are already cached and ready the instant they click START RUN!
   const selfMoot: CachedMoot = {
     handle: `@${xUser.username}`,
     displayName: xUser.name || xUser.username,
     avatarUrl: rawAvatar ? `/api/avatar?url=${encodeURIComponent(rawAvatar)}` : null,
     accentColor: hashColor(`@${xUser.username}`),
   };
-  ctx.waitUntil(
-    (async () => {
-      await upsertIntoMootsPool(env.DB, [selfMoot], xUser.username.toLowerCase());
-      if (env.TWITTERAPI_IO_KEY) {
-        await fetchAndCacheMootsForHandle(env, xUser.username, false);
-      }
-    })()
-  );
+
+  const preloadPromise = (async () => {
+    await upsertIntoMootsPool(env.DB, [selfMoot], xUser.username.toLowerCase());
+    if (env.TWITTERAPI_IO_KEY) {
+      await fetchAndCacheMootsForHandle(env, xUser.username, false);
+    }
+  })().catch((err) => console.warn('Preload moots failed:', err));
+
+  ctx.waitUntil(preloadPromise);
+  await Promise.race([
+    preloadPromise,
+    new Promise((resolve) => setTimeout(resolve, 4500)),
+  ]);
 
   const signed = await signSession(session, env);
   const isHttps = url.protocol === 'https:';
@@ -660,8 +667,17 @@ async function fetchAndCacheMootsForHandle(
     }
   }
 
+  // Prefer true mutuals; top up from followings and followers so even small accounts get a full relevant roster!
   const isMutuals = mutuals.length >= 6;
-  const combined = [...mutuals, ...nonMutualFollowings].slice(0, 36);
+  const seen = new Set<string>();
+  const combined: TwitterApiUser[] = [];
+  for (const u of [...mutuals, ...nonMutualFollowings, ...followers]) {
+    const h = extractHandle(u)?.toLowerCase();
+    if (!h || seen.has(h)) continue;
+    seen.add(h);
+    combined.push(u);
+    if (combined.length >= 36) break;
+  }
 
   const moots: CachedMoot[] = combined
     .map((u): CachedMoot | null => {
