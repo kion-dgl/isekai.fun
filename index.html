@@ -274,6 +274,19 @@
             <textarea id="tweet-draft-input" rows="3" spellcheck="false"></textarea>
           </div>
 
+          <!-- Cinematic 5s MP4 Highlight Clip Generator -->
+          <div id="clip-box" class="clip-box">
+            <div class="clip-controls">
+              <button id="btn-render-clip" type="button" class="clip-btn">🎬 RENDER 5s HIGHLIGHT (.MP4)</button>
+              <a id="btn-download-clip" class="clip-dl-btn hidden" download="isekai-meme-highlight.mp4">⬇ DOWNLOAD MP4</a>
+            </div>
+            <div id="clip-progress-wrap" class="clip-progress-wrap hidden">
+              <div class="clip-progress-track"><div id="clip-progress-fill" class="clip-progress-fill"></div></div>
+              <span id="clip-progress-text" class="clip-progress-text">Rendering 0%</span>
+            </div>
+            <video id="clip-preview" class="clip-preview hidden" controls loop muted playsinline></video>
+          </div>
+
           <div class="report-actions">
             <button id="btn-share-x" class="x-btn">𝕏 POST DRAFT TO X</button>
             <button id="btn-play-again" class="primary-btn">TRY AGAIN [SPACE / R]</button>

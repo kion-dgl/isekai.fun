@@ -99,6 +99,14 @@ export class HudController {
   private readonly claimXBtn = document.getElementById('btn-claim-x')!;
   private readonly tweetDraftInput = document.getElementById('tweet-draft-input') as HTMLTextAreaElement;
 
+  private readonly renderClipBtn = document.getElementById('btn-render-clip') as HTMLButtonElement;
+  private readonly downloadClipLink = document.getElementById('btn-download-clip') as HTMLAnchorElement;
+  private readonly clipProgressWrap = document.getElementById('clip-progress-wrap')!;
+  private readonly clipProgressFill = document.getElementById('clip-progress-fill')!;
+  private readonly clipProgressText = document.getElementById('clip-progress-text')!;
+  private readonly clipPreviewVideo = document.getElementById('clip-preview') as HTMLVideoElement;
+  private lastClipUrl: string | null = null;
+
   private readonly musicStatusEl = document.getElementById('music-status')!;
 
   private toastTimer = 0;
@@ -316,6 +324,68 @@ export class HudController {
       const url = `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}`;
       window.open(url, '_blank', 'noopener,noreferrer');
     });
+
+    this.renderClipBtn.addEventListener('click', () => {
+      void this.handleRenderHighlightClip();
+    });
+  }
+
+  private resetClipUi(): void {
+    if (this.lastClipUrl) {
+      URL.revokeObjectURL(this.lastClipUrl);
+      this.lastClipUrl = null;
+    }
+    this.renderClipBtn.disabled = false;
+    this.renderClipBtn.textContent = '🎬 RENDER 5s HIGHLIGHT (.MP4)';
+    this.downloadClipLink.classList.add('hidden');
+    this.clipProgressWrap.classList.add('hidden');
+    this.clipPreviewVideo.classList.add('hidden');
+    this.clipPreviewVideo.removeAttribute('src');
+  }
+
+  private async handleRenderHighlightClip(): Promise<void> {
+    if (!this.lastSummary) return;
+    this.resetClipUi();
+    this.renderClipBtn.disabled = true;
+    this.renderClipBtn.textContent = 'RENDERING CINEMATIC CLIP…';
+    this.clipProgressWrap.classList.remove('hidden');
+    this.clipProgressFill.style.width = '5%';
+    this.clipProgressText.textContent = 'Rendering 5%';
+
+    try {
+      const rankCtx = this.lastRunRank
+        ? {
+            rank: this.lastRunRank.rank,
+            totalPlayers: this.lastRunRank.totalPlayers,
+            playerHandle: this.currentUser?.handle,
+          }
+        : null;
+
+      const clip = await this.engine.exportHighlightClip(this.lastSummary, rankCtx, (pct) => {
+        this.clipProgressFill.style.width = `${pct}%`;
+        this.clipProgressText.textContent = `Rendering ${pct}%`;
+      });
+
+      this.lastClipUrl = clip.url;
+      this.clipPreviewVideo.src = clip.url;
+      this.clipPreviewVideo.classList.remove('hidden');
+      void this.clipPreviewVideo.play().catch(() => {});
+
+      const fileTag = this.lastSummary.outcome === 'cleared' ? 'clear' : 'fail';
+      this.downloadClipLink.href = clip.url;
+      this.downloadClipLink.download = `isekai-meme-${fileTag}-${this.lastSummary.score}.${clip.extension}`;
+      this.downloadClipLink.textContent = `⬇ DOWNLOAD .${clip.extension.toUpperCase()} FOR X`;
+      this.downloadClipLink.classList.remove('hidden');
+
+      this.renderClipBtn.textContent = '🎬 RE-RENDER CLIP';
+      this.renderClipBtn.disabled = false;
+      this.clipProgressWrap.classList.add('hidden');
+    } catch (err) {
+      console.error('Highlight render error:', err);
+      this.renderClipBtn.textContent = 'CLIP RENDER FAILED — RETRY';
+      this.renderClipBtn.disabled = false;
+      this.clipProgressWrap.classList.add('hidden');
+    }
   }
 
   private bindTouchControls(): void {
@@ -470,6 +540,7 @@ export class HudController {
   public onRunComplete(summary: RunSummary): void {
     this.lastSummary = summary;
     this.reportOpen = true;
+    this.resetClipUi();
     this.saveLocalScore(summary);
 
     this.hudEl.classList.add('hidden');

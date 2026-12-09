@@ -1172,6 +1172,88 @@ kbd {
   -webkit-user-select: text;
 }
 
+.clip-box {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(5, 9, 22, 0.78);
+  border: 1px solid rgba(0, 229, 255, 0.28);
+}
+
+.clip-controls {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.clip-btn,
+.clip-dl-btn {
+  flex: 1;
+  text-align: center;
+  text-decoration: none;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+
+.clip-btn {
+  background: linear-gradient(135deg, rgba(0, 229, 255, 0.22), rgba(147, 43, 255, 0.3));
+  border: 1px solid var(--cyan);
+  color: #fff;
+}
+
+.clip-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.clip-dl-btn {
+  background: linear-gradient(135deg, #ffe259, #ff9f43);
+  color: #140f04;
+  border: none;
+}
+
+.clip-progress-wrap {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.clip-progress-track {
+  flex: 1;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.clip-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--cyan), var(--pink));
+}
+
+.clip-progress-text {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--amber);
+  min-width: 82px;
+  text-align: right;
+}
+
+.clip-preview {
+  margin-top: 10px;
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  max-height: 220px;
+  background: #000;
+}
+
 .result-header {
   display: flex;
   justify-content: space-between;

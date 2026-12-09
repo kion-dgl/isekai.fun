@@ -323,7 +323,12 @@ export class MootManager {
     truckYaw: number,
     truckSpeedMs: number,
     truckFalling: boolean,
-    onIsekaiHit: (profile: MootProfile, isCliffEdge: boolean) => void
+    onIsekaiHit: (
+      profile: MootProfile,
+      isCliffEdge: boolean,
+      hitPos: THREE.Vector3,
+      launchVel: THREE.Vector3
+    ) => void
   ): void {
     // Generous arcade hit radius so tail-whipping cliff drifts scoop clusters cleanly!
     const hitRadiusSq = 2.9 * 2.9;
@@ -345,8 +350,9 @@ export class MootManager {
           const dz = truckPos.z - m.root.position.z;
           const dy = Math.abs(truckPos.y - m.root.position.y);
           if (dx * dx + dz * dz <= hitRadiusSq && dy < 3.6) {
+            const hitPos = m.root.position.clone();
             this.launchIntoIsekai(m, truckYaw, truckSpeedMs);
-            onIsekaiHit(m.profile, m.isCliffEdge);
+            onIsekaiHit(m.profile, m.isCliffEdge, hitPos, m.launchVel.clone());
           }
         }
       } else if (m.state === 'launched') {

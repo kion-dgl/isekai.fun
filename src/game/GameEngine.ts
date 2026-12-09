@@ -13,6 +13,13 @@ import { generateIsekaiTitle } from '../data/mockMoots';
 import { getStageConfig, MAX_STAGES } from '../data/stages';
 import { AudioEngine } from './AudioEngine';
 import { DriftPhysics } from './DriftPhysics';
+import {
+  HighlightRankContext,
+  RenderedClipResult,
+  renderHighlightClip,
+  ReplayFrame,
+  ReplayHit,
+} from './HighlightRecorder';
 import { MootManager } from './MootManager';
 import { MusicPlayer } from './MusicPlayer';
 import { TougeTrack } from './Track';
@@ -72,6 +79,11 @@ export class GameEngine {
   private camLookSmooth = new THREE.Vector3(0, 118, -10);
   private screenShake = 0;
   private hitStopTimer = 0;
+  private replayFrames: ReplayFrame[] = [];
+  private replayHits: ReplayHit[] = [];
+  private replayClock = 0;
+  private replaySampleAccum = 0;
+  private isRenderingHighlight = false;
 
   private lastTime = performance.now();
   private hornCooldown = 0;
@@ -214,6 +226,12 @@ export class GameEngine {
     this.moots.setRoster(this.currentRoster);
     this.syncTruckTransform();
 
+    // Reset stage replay buffer so replay camera always matches the active 3D stage!
+    this.replayFrames = [];
+    this.replayHits = [];
+    this.replayClock = 0;
+    this.replaySampleAccum = 0;
+
     // Snap camera right behind Truck-kun on the new mountain summit!
     const st = this.physics.state;
     this.camPosSmooth.set(
@@ -330,6 +348,7 @@ export class GameEngine {
     if (this.hornCooldown > 0) this.hornCooldown -= rawDt;
 
     if (!this.running) {
+      if (this.isRenderingHighlight) return;
       const st = this.physics.state;
       const yaw = st.travelYaw;
       this.camera.position.set(
@@ -358,6 +377,32 @@ export class GameEngine {
     const input = this.sampleInput();
     const st = this.physics.step(simDt, input);
     this.syncTruckTransform();
+
+    // Record lightweight 30Hz telemetry frame for cinematic MP4 highlight reel!
+    this.replayClock += simDt;
+    this.replaySampleAccum += rawDt;
+    if (this.replaySampleAccum >= 1 / 30 || this.replayFrames.length === 0) {
+      this.replaySampleAccum = 0;
+      this.replayFrames.push({
+        t: this.replayClock,
+        x: st.position.x,
+        y: st.position.y,
+        z: st.position.z,
+        travelYaw: st.travelYaw,
+        visualYaw: st.visualYaw,
+        pitch: st.pitch,
+        roll: st.roll,
+        slipAngle: st.slipAngle,
+        speedMs: st.speedMs,
+        isDrifting: st.isDrifting,
+        isGutterHook: st.isGutterHook,
+        isFalling: st.isFalling,
+        steer: input.steer,
+      });
+      if (this.replayFrames.length > 1800) {
+        this.replayFrames.shift();
+      }
+    }
 
     if (st.hitBlockerThisFrame) {
       this.screenShake = Math.min(0.7, this.screenShake + 0.45);
@@ -419,12 +464,32 @@ export class GameEngine {
       }
     }
 
-    this.moots.update(simDt, st.position, st.travelYaw, st.speedMs, st.isFalling, (profile, isCliffEdge) => {
-      this.combo += 1;
-      if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-      this.comboTimer = this.comboDuration;
+    this.moots.update(
+      simDt,
+      st.position,
+      st.travelYaw,
+      st.speedMs,
+      st.isFalling,
+      (profile, isCliffEdge, hitPos, launchVel) => {
+        this.combo += 1;
+        if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+        this.comboTimer = this.comboDuration;
 
-      const basePts = 1000 + Math.round(speedKmh * 5);
+        this.replayHits.push({
+          t: this.replayClock,
+          x: hitPos.x,
+          y: hitPos.y,
+          z: hitPos.z,
+          handle: profile.handle,
+          accentColor: profile.accentColor,
+          avatarUrl: profile.avatarUrl,
+          launchVx: launchVel.x,
+          launchVy: launchVel.y,
+          launchVz: launchVel.z,
+          combo: this.combo,
+        });
+
+        const basePts = 1000 + Math.round(speedKmh * 5);
       const driftMult = st.isDrifting ? 1.5 : 1.0;
       const gutterMult = st.isGutterHook ? 2.0 : 1.0;
       const cliffMult = isCliffEdge ? 2.5 : 1.0;
@@ -625,6 +690,30 @@ export class GameEngine {
       ctx.stroke();
     }
     ctx.restore();
+  }
+
+  public async exportHighlightClip(
+    summary: RunSummary,
+    rankCtx: HighlightRankContext | null,
+    onProgress?: (pct: number) => void
+  ): Promise<RenderedClipResult> {
+    this.isRenderingHighlight = true;
+    try {
+      return await renderHighlightClip({
+        renderer: this.renderer,
+        scene: this.scene,
+        truck: this.truck,
+        liveMootsGroup: this.moots.group,
+        frames: this.replayFrames,
+        hits: this.replayHits,
+        summary,
+        rankCtx,
+        onProgress,
+      });
+    } finally {
+      this.isRenderingHighlight = false;
+      this.resize();
+    }
   }
 
   private finishRun(outcome: RunOutcome): void {
