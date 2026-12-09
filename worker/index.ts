@@ -556,26 +556,17 @@ async function handleDefaultMootsPool(env: Env): Promise<Response> {
 
 async function handleFetchMoots(request: Request, url: URL, env: Env): Promise<Response> {
   const session = await readSession(request, env);
-  const rawHandle = (url.searchParams.get('handle') || session?.handle || '')
-    .trim()
-    .replace(/^@+/, '');
+  if (!session) {
+    return json({ error: 'Sign in with X to load your personal moots.' }, 401);
+  }
 
+  // Always scope personal moot fetching to the signed-in user to protect twitterapi.io credits
+  const rawHandle = session.handle.trim().replace(/^@+/, '');
   if (!rawHandle || !/^[A-Za-z0-9_]{1,20}$/.test(rawHandle)) {
-    return json({ error: 'Provide a valid X @handle' }, 400);
+    return json({ error: 'Invalid X handle' }, 400);
   }
 
-  const handleLower = rawHandle.toLowerCase();
-  const allowed = parseAllowedHandles(env);
-  if (allowed !== null && !session && !allowed.includes(handleLower)) {
-    return json(
-      {
-        error: `Live moot fetching is currently in closed testing for @${allowed.join(', @')}. Sign in with X or play with the community moot pool!`,
-      },
-      403
-    );
-  }
-
-  const forceRefresh = url.searchParams.get('refresh') === '1' && Boolean(session);
+  const forceRefresh = url.searchParams.get('refresh') === '1';
   const result = await fetchAndCacheMootsForHandle(env, rawHandle, forceRefresh);
 
   if (result.error) {
