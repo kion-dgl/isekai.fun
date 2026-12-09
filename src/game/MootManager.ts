@@ -47,6 +47,33 @@ export class MootManager {
     this.track = track;
   }
 
+  /**
+   * Hot-swaps remaining active moots ahead of the player if their personal X moots
+   * finish loading right after they clicked START RUN!
+   */
+  public hotSwapAhead(profiles: MootProfile[], currentTrackIndex: number): void {
+    if (profiles.length === 0) return;
+    this.roster = profiles;
+    let seed = 0;
+    for (let i = 0; i < this.moots.length; i++) {
+      const m = this.moots[i];
+      if (m.state !== 'active' || m.trackIndex <= currentTrackIndex + 10) continue;
+      const profile = profiles[seed % profiles.length];
+      seed++;
+      this.group.remove(m.root);
+      const replacement = this.createMootEntity(
+        profile,
+        m.trackIndex,
+        m.baseLateral,
+        m.isCliffEdge,
+        m.patrolAmp,
+        seed
+      );
+      this.moots[i] = replacement;
+      this.group.add(replacement.root);
+    }
+  }
+
   public setRoster(profiles: MootProfile[]): void {
     this.clearAll();
     this.roster = profiles;

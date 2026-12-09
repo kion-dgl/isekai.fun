@@ -211,6 +211,14 @@ export class GameEngine {
     return this.running;
   }
 
+  public updateRosterLive(roster: MootProfile[]): void {
+    if (roster.length === 0) return;
+    this.currentRoster = roster;
+    if (this.running) {
+      this.moots.hotSwapAhead(roster, this.physics.state.trackQuery.sample.index);
+    }
+  }
+
   private loadStage(stageNum: number, carrySpeedMs = 0): void {
     this.stageNumber = stageNum;
     this.stageConfig = getStageConfig(stageNum);

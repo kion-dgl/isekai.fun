@@ -232,7 +232,8 @@ export class HudController {
         }
 
         if (me.configStatus.twitterApiReady) {
-          void this.loadPersonalMoots(this.currentUser.handle);
+          this.rosterPoolMetaEl.textContent = `Loading @${this.currentUser.handle}'s real X moots…`;
+          await this.loadPersonalMoots(this.currentUser.handle);
         }
       }
     }
@@ -244,8 +245,9 @@ export class HudController {
     const res = await fetchMootsFromApi(handle);
     if (res.data && res.data.moots.length > 0) {
       this.activeRoster = res.data.moots;
-      const poolNote = res.data.totalPoolCount ? ` (${res.data.totalPoolCount} in pool)` : '';
-      this.rosterPoolMetaEl.textContent = `Driving through @${res.data.targetHandle}'s moots${poolNote}`;
+      this.engine.updateRosterLive(res.data.moots);
+      const poolNote = res.data.totalPoolCount ? ` • ${res.data.totalPoolCount} in global pool` : '';
+      this.rosterPoolMetaEl.textContent = `Driving through @${res.data.targetHandle}'s moots (${res.data.moots.length}${poolNote})`;
     }
   }
 
