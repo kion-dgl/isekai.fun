@@ -19,9 +19,7 @@
   "vars": {
     "ALLOWED_X_HANDLES": "*",
     "DEFAULT_SEED_HANDLE": "WagieWeeb",
-    // Paste your X announcement post URL here once you tweet the launch so every share quote-tweets it!
-    // e.g. "https://x.com/WagieWeeb/status/1234567890"
-    "ANNOUNCEMENT_TWEET_URL": ""
+    "ANNOUNCEMENT_TWEET_URL": "https://x.com/WagieWeeb/status/2131041383226163387"
   },
   "routes": [
     {

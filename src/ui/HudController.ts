@@ -137,6 +137,7 @@ export class HudController {
   private readonly twAvatarFallbackEl = document.getElementById('tw-avatar-fallback')!;
   private readonly twDisplayNameEl = document.getElementById('tw-display-name')!;
   private readonly twHandleRowEl = document.getElementById('tw-handle-row')!;
+  private readonly twQuoteCardEl = document.getElementById('tw-quote-card')!;
   private readonly tweetPreviewTextEl = document.getElementById('tweet-preview-text')!;
   private readonly tweetDraftInput = document.getElementById('tweet-draft-input') as HTMLTextAreaElement;
   private readonly editTweetBtn = document.getElementById('btn-edit-tweet')!;
@@ -464,7 +465,7 @@ export class HudController {
       this.isEditingTweet = !this.isEditingTweet;
       this.tweetDraftInput.classList.toggle('hidden', !this.isEditingTweet);
       this.tweetPreviewTextEl.classList.toggle('hidden', this.isEditingTweet);
-      this.editTweetBtn.textContent = this.isEditingTweet ? 'DONE' : 'EDIT TEXT';
+      this.editTweetBtn.textContent = this.isEditingTweet ? 'Done' : 'Edit text';
       if (this.isEditingTweet) {
         this.tweetDraftInput.focus();
       } else {
@@ -491,7 +492,7 @@ export class HudController {
   private renderTweetAuthor(): void {
     if (this.currentUser) {
       this.twDisplayNameEl.textContent = this.currentUser.displayName || `@${this.currentUser.handle}`;
-      this.twHandleRowEl.textContent = `@${this.currentUser.handle} · Just now`;
+      this.twHandleRowEl.textContent = `@${this.currentUser.handle} · now`;
       if (this.currentUser.avatarUrl) {
         this.twAvatarEl.src = `/api/avatar?url=${encodeURIComponent(this.currentUser.avatarUrl)}`;
         this.twAvatarEl.classList.remove('hidden');
@@ -502,20 +503,28 @@ export class HudController {
       }
     } else {
       this.twDisplayNameEl.textContent = 'Truck-kun Driver';
-      this.twHandleRowEl.textContent = '@you · Just now';
+      this.twHandleRowEl.textContent = '@you · now';
       this.twAvatarEl.classList.add('hidden');
       this.twAvatarFallbackEl.classList.remove('hidden');
     }
   }
 
   private renderTweetPreviewText(text: string): void {
+    // If the post includes our root announcement tweet URL, show it visually as an embedded Quote Tweet card (just like X!)
+    let visualText = text;
+    const hasQuote = Boolean(this.announcementTweetUrl && text.includes(this.announcementTweetUrl));
+    this.twQuoteCardEl.classList.toggle('hidden', !hasQuote);
+    if (hasQuote && this.announcementTweetUrl) {
+      visualText = text.replace(this.announcementTweetUrl, '').trim();
+    }
+
     this.tweetPreviewTextEl.innerHTML = '';
     const tokenRe = /(@[A-Za-z0-9_]+|https?:\/\/\S+|\bisekai\.meme\b)/g;
     let lastIdx = 0;
     let match: RegExpExecArray | null;
-    while ((match = tokenRe.exec(text)) !== null) {
+    while ((match = tokenRe.exec(visualText)) !== null) {
       if (match.index > lastIdx) {
-        this.tweetPreviewTextEl.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+        this.tweetPreviewTextEl.appendChild(document.createTextNode(visualText.slice(lastIdx, match.index)));
       }
       const span = document.createElement('span');
       span.className = 'tw-link';
@@ -523,8 +532,8 @@ export class HudController {
       this.tweetPreviewTextEl.appendChild(span);
       lastIdx = match.index + match[0].length;
     }
-    if (lastIdx < text.length) {
-      this.tweetPreviewTextEl.appendChild(document.createTextNode(text.slice(lastIdx)));
+    if (lastIdx < visualText.length) {
+      this.tweetPreviewTextEl.appendChild(document.createTextNode(visualText.slice(lastIdx)));
     }
   }
 
@@ -542,11 +551,11 @@ export class HudController {
         this.scoreCardImgEl.classList.remove('hidden');
         this.downloadMediaLink.href = this.lastScoreCard.url;
         this.downloadMediaLink.download = `isekai-meme-${this.lastSummary?.outcome || 'run'}-${this.lastSummary?.score || 0}.png`;
-        this.downloadMediaLink.textContent = '⬇ PNG';
+        this.downloadMediaLink.textContent = '⬇';
         this.downloadMediaLink.classList.remove('hidden');
       }
-      this.shareXBtn.textContent = '𝕏 COPY CARD & POST';
-      this.copyCardHintEl.textContent = 'Copies Score Card image → paste (⌘V / Ctrl+V) in X';
+      this.shareXBtn.textContent = 'Post';
+      this.copyCardHintEl.textContent = 'Copies Score Card → paste (⌘V / Ctrl+V) in X';
       return;
     }
 
@@ -569,13 +578,13 @@ export class HudController {
     const tag = mode === 'full' ? 'full-run' : 'highlight';
     this.downloadMediaLink.href = clip.url;
     this.downloadMediaLink.download = `isekai-meme-${tag}-${this.lastSummary?.score || 0}.${clip.extension}`;
-    this.downloadMediaLink.textContent = `⬇ .${clip.extension.toUpperCase()}`;
+    this.downloadMediaLink.textContent = '⬇';
     this.downloadMediaLink.classList.remove('hidden');
-    this.shareXBtn.textContent = `𝕏 SAVE .${clip.extension.toUpperCase()} & POST`;
+    this.shareXBtn.textContent = 'Save & Post';
     this.copyCardHintEl.textContent =
       mode === 'full'
-        ? 'Full-run proof video ready — attach the saved MP4 in X!'
-        : '5s highlight ready — attach the saved MP4 in X!';
+        ? 'Full-run proof ready — saves MP4 to attach in X!'
+        : '5s highlight ready — saves MP4 to attach in X!';
   }
 
   private async handleShareToX(): Promise<void> {
@@ -635,7 +644,7 @@ export class HudController {
         this.scoreCardImgEl.classList.remove('hidden');
         this.downloadMediaLink.href = card.url;
         this.downloadMediaLink.download = `isekai-meme-${summary.outcome}-${summary.score}.png`;
-        this.downloadMediaLink.textContent = '⬇ PNG';
+        this.downloadMediaLink.textContent = '⬇';
         this.downloadMediaLink.classList.remove('hidden');
       }
     } catch (err) {
@@ -654,7 +663,7 @@ export class HudController {
     this.userEditedTweet = false;
     this.tweetDraftInput.classList.add('hidden');
     this.tweetPreviewTextEl.classList.remove('hidden');
-    this.editTweetBtn.textContent = 'EDIT TEXT';
+    this.editTweetBtn.textContent = 'Edit text';
 
     this.tabCardBtn.classList.add('active');
     this.tabClipBtn.classList.remove('active');
@@ -666,8 +675,8 @@ export class HudController {
     this.clipProgressWrap.classList.add('hidden');
     this.clipPreviewVideo.classList.add('hidden');
     this.clipPreviewVideo.removeAttribute('src');
-    this.shareXBtn.textContent = '𝕏 COPY CARD & POST';
-    this.copyCardHintEl.textContent = 'Copies Score Card image → paste (⌘V / Ctrl+V) in X';
+    this.shareXBtn.textContent = 'Post';
+    this.copyCardHintEl.textContent = 'Copies Score Card → paste (⌘V / Ctrl+V) in X';
     this.copyCardHintEl.classList.remove('copy-hint-ok');
   }
 
