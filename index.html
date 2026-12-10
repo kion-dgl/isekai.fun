@@ -169,6 +169,15 @@
           </p>
 
           <div class="start-hero">
+            <button id="btn-menu-x-hero" type="button" class="x-hero-login-btn">
+              <span class="x-hero-badge">𝕏</span>
+              <span class="x-hero-copy">
+                <strong>SIGN IN WITH X</strong>
+                <span>Put your real X moots on the road &amp; compete for #1</span>
+              </span>
+              <span class="x-hero-arrow">→</span>
+            </button>
+
             <button id="btn-start-arcade" class="primary-btn start-big-btn">
               <strong>START RUN</strong>
               <span>4 Stages • Open Cliffs • Beat Final Stage to Meet the Goddess</span>
@@ -300,14 +309,15 @@
 
             <!-- RIGHT COLUMN: Focused Login-First CTA for Guests, Authentic X Post Preview once Signed In -->
             <div class="report-col-share">
-              <!-- GUEST VIEW: Prioritize X Sign-In FIRST -->
+              <!-- GUEST VIEW: Score Card Preview (Main Claim CTA is stamped directly on their leaderboard spot!) -->
               <div id="guest-claim-card" class="x-preview-card guest-claim-card hidden">
                 <div class="x-preview-head">
-                  <span class="x-preview-title">SAVE TO LEADERBOARD</span>
+                  <span class="x-preview-title">YOUR SCORE CARD</span>
+                  <a id="btn-guest-dl-card" class="mini-link-btn hidden" download="isekai-meme-scorecard.png">⬇ PNG</a>
                 </div>
 
                 <div id="guest-claim-headline" class="guest-claim-headline">
-                  Sign in with X to claim your rank &amp; put your moots on the road!
+                  Sign in with X to lock your rank &amp; unlock one-click posting!
                 </div>
 
                 <div class="media-stage tw-media">
@@ -315,18 +325,13 @@
                 </div>
 
                 <ul class="guest-perks">
-                  <li>🏆 Lock your score onto the Global Leaderboard</li>
                   <li>👥 Spawn your real X moots &amp; PFPs on Mt. Timeline</li>
-                  <li>🎬 Unlock one-click X posting + Score Card &amp; MP4 proofs</li>
+                  <li>🎬 Unlock one-click X posting + 5s &amp; Full-Run MP4 clips</li>
                 </ul>
 
                 <button id="btn-guest-claim-x" type="button" class="x-btn guest-claim-btn">
-                  𝕏 SIGN IN WITH X TO SAVE RANK
+                  𝕏 SIGN IN WITH X
                 </button>
-
-                <div class="guest-trust-row">
-                  <a id="btn-guest-dl-card" class="guest-dl-link hidden" download="isekai-meme-scorecard.png">⬇ Save Score Card PNG</a>
-                </div>
               </div>
 
               <!-- SIGNED-IN VIEW: Authentic X / Twitter Post Preview & Media Switcher -->

@@ -54,6 +54,7 @@ export class HudController {
   private readonly stageBannerSubEl = document.getElementById('stage-banner-sub')!;
 
   private readonly xLoginBtn = document.getElementById('btn-x-login')!;
+  private readonly xMenuHeroBtn = document.getElementById('btn-menu-x-hero')!;
   private readonly xUserChipEl = document.getElementById('x-user-chip')!;
   private readonly xUserAvatarEl = document.getElementById('x-user-avatar') as HTMLImageElement;
   private readonly xUserHandleEl = document.getElementById('x-user-handle')!;
@@ -359,9 +360,10 @@ export class HudController {
     }
   }
 
-  private renderAuthBar(testingOnly = true): void {
+  private renderAuthBar(testingOnly = false): void {
     if (this.currentUser) {
       this.xLoginBtn.classList.add('hidden');
+      this.xMenuHeroBtn.classList.add('hidden');
       this.xUserChipEl.classList.remove('hidden');
       this.xUserHandleEl.textContent = `@${this.currentUser.handle}`;
       if (this.currentUser.avatarUrl) {
@@ -371,16 +373,30 @@ export class HudController {
         this.xUserAvatarEl.classList.add('hidden');
       }
     } else {
-      this.xLoginBtn.classList.remove('hidden');
-      this.xLoginBtn.textContent = testingOnly ? '𝕏 TESTER LOGIN' : '𝕏 SIGN IN';
+      // Show the prominent hero login CTA on the start card (keep topbar uncluttered!)
+      this.xLoginBtn.classList.add('hidden');
+      this.xMenuHeroBtn.classList.remove('hidden');
+      if (testingOnly) {
+        const strong = this.xMenuHeroBtn.querySelector('strong');
+        if (strong) strong.textContent = '𝕏 TESTER LOGIN';
+      }
       this.xUserChipEl.classList.add('hidden');
     }
   }
 
+  private triggerClaimXLogin(): void {
+    if (this.lastSummary) {
+      stashPendingRun(this.lastSummary);
+    }
+    window.location.href = '/api/auth/x/login';
+  }
+
   private bindButtons(): void {
-    this.xLoginBtn.addEventListener('click', () => {
+    const startXLogin = () => {
       window.location.href = '/api/auth/x/login';
-    });
+    };
+    this.xLoginBtn.addEventListener('click', startXLogin);
+    this.xMenuHeroBtn.addEventListener('click', startXLogin);
 
     this.xLogoutBtn.addEventListener('click', async () => {
       await logoutX();
@@ -389,15 +405,8 @@ export class HudController {
       this.showAuthNotice('Signed out of X.', 'ok');
     });
 
-    const triggerClaimXLogin = () => {
-      if (this.lastSummary) {
-        stashPendingRun(this.lastSummary);
-      }
-      window.location.href = '/api/auth/x/login';
-    };
-
-    this.claimXBtn.addEventListener('click', triggerClaimXLogin);
-    this.guestClaimXBtn.addEventListener('click', triggerClaimXLogin);
+    this.claimXBtn.addEventListener('click', () => this.triggerClaimXLogin());
+    this.guestClaimXBtn.addEventListener('click', () => this.triggerClaimXLogin());
 
     this.vehTruckBtn.addEventListener('click', () => this.selectVehicle('truck'));
     this.vehCyberBtn.addEventListener('click', () => this.selectVehicle('cybertruck'));
@@ -1261,10 +1270,10 @@ export class HudController {
       handle.textContent = isProjected && isMe ? 'YOU' : `@${row.x_handle}`;
       left.appendChild(handle);
 
-      if (isMe) {
+      if (isMe && !isProjected) {
         const pill = document.createElement('span');
-        pill.className = isProjected ? 'rr-you-pill rr-you-guest' : 'rr-you-pill';
-        pill.textContent = isProjected ? 'UNCLAIMED' : 'YOU';
+        pill.className = 'rr-you-pill';
+        pill.textContent = 'YOU';
         left.appendChild(pill);
       }
 
@@ -1283,6 +1292,21 @@ export class HudController {
 
       li.appendChild(left);
       li.appendChild(right);
+
+      // Slanted, sticking-out arcade "𝕏 CLAIM #X!" CTA stamped directly ON their leaderboard spot!
+      if (isProjected && isMe) {
+        const stampBtn = document.createElement('button');
+        stampBtn.type = 'button';
+        stampBtn.className = 'rr-claim-stamp';
+        stampBtn.textContent = `𝕏 CLAIM #${row.rank}!`;
+        stampBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.triggerClaimXLogin();
+        });
+        li.appendChild(stampBtn);
+        li.addEventListener('click', () => this.triggerClaimXLogin());
+      }
+
       this.reportRankListEl.appendChild(li);
     }
   }
