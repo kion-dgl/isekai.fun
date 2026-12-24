@@ -2,12 +2,12 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 /**
- * Arcade-style speed blur: the roadside smears radially at speed while the centre of
- * the frame (the car) stays sharp. This pass only runs while the blur is visible; at
- * low speed the scene renders straight to the canvas with no post-processing at all.
+ * Single-pass arcade speed blur + subtle edge chromatic accent + vignette + tone mapping.
+ * - Center pixels where blurAmt is ~0 early-out to a single texture tap (saves ~35% bandwidth).
+ * - Folds ACES tone mapping and sRGB output into this pass so no separate OutputPass is needed.
+ * - Only runs while speed blur is visible; at low speed renders straight to the canvas.
  */
 const CinematicGradeShader = {
   uniforms: {
@@ -41,17 +41,34 @@ const CinematicGradeShader = {
       float distC = length(dir * vec2(uAspect, 1.0));
 
       // Radial zoom blur: strongest at the frame edges, centre stays crisp.
-      float blurAmt = uSpeedBlur * smoothstep(0.18, 0.8, distC);
-      vec3 col = vec3(0.0);
-      float jitter = hash(vUv * 917.0 + uTime) * 0.5;
-      const int SAMPLES = 8;
-      for (int i = 0; i < SAMPLES; i++) {
-        float t = (float(i) + jitter) / float(SAMPLES);
-        col += texture2D(tDiffuse, vUv - dir * blurAmt * t * 0.09).rgb;
+      float blurAmt = uSpeedBlur * smoothstep(0.20, 0.82, distC);
+      vec3 col;
+
+      if (blurAmt < 0.002) {
+        col = texture2D(tDiffuse, vUv).rgb;
+      } else {
+        col = vec3(0.0);
+        float jitter = hash(vUv * 917.0 + uTime) * 0.5;
+        const int SAMPLES = 7;
+        for (int i = 0; i < SAMPLES; i++) {
+          float t = (float(i) + jitter) / float(SAMPLES);
+          col += texture2D(tDiffuse, vUv - dir * blurAmt * t * 0.085).rgb;
+        }
+        col /= float(SAMPLES);
+
+        // Very subtle anime edge chromatic split at high speed
+        float ca = blurAmt * 0.0045;
+        col.r = mix(col.r, texture2D(tDiffuse, vUv + dir * ca).r, 0.35);
+        col.b = mix(col.b, texture2D(tDiffuse, vUv - dir * ca).b, 0.35);
       }
-      col /= float(SAMPLES);
+
+      // Gentle speed vignette that frames the road without muddying daylight
+      float vig = 1.0 - smoothstep(0.55, 1.25, distC) * (0.14 * uSpeedBlur);
+      col *= vig;
 
       gl_FragColor = vec4(max(col, 0.0), 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
     }
   `,
 };
@@ -78,9 +95,9 @@ export class CinematicPipeline {
     this.composer.addPass(this.renderPass);
 
     this.grade = new ShaderPass(CinematicGradeShader);
+    // Enable Three.js built-in ACES tone mapping & sRGB output inside this single pass
+    this.grade.material.toneMapped = true;
     this.composer.addPass(this.grade);
-
-    this.composer.addPass(new OutputPass());
   }
 
   public setSize(w: number, h: number): void {

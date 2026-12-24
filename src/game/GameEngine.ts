@@ -26,7 +26,7 @@ import {
 } from './HighlightRecorder';
 import { MootManager } from './MootManager';
 import { MusicPlayer } from './MusicPlayer';
-import { TougeTrack } from './Track';
+import { START_SAMPLE_INDEX, SUN_DIRECTION, TougeTrack } from './Track';
 import { TruckKun } from './TruckKun';
 import { CinematicPipeline } from './CinematicPipeline';
 
@@ -102,8 +102,8 @@ const STAGE_LIGHTING: Record<StageConfig['theme'], StageLighting> = {
   },
 };
 
-// The sun keeps its old position relative to the track.
-const SUN_OFFSET = new THREE.Vector3(190, 240, 320).normalize();
+// Shared sun direction so directional light, PMREM reflections, and visible sun match.
+const SUN_OFFSET = SUN_DIRECTION;
 
 export interface GameCallbacks {
   onTelemetry: (snap: TelemetrySnapshot) => void;
@@ -144,6 +144,10 @@ export class GameEngine {
   private ceilingUntil = 0;
   private envTarget: THREE.WebGLRenderTarget | null = null;
   private readonly speedlinesCtx: CanvasRenderingContext2D;
+  private speedlinesDirty = false;
+  private skipNextResSample = false;
+  private readonly _desiredCamPos = new THREE.Vector3();
+  private readonly _desiredCamLook = new THREE.Vector3();
 
   private keys = new Set<string>();
   private touchState = { gas: 0, brake: 0, steer: 0, drift: false };
@@ -222,7 +226,10 @@ export class GameEngine {
 
     this.truck = new TruckKun(this.scene);
     this.truck.root.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true;
+      const m = o as THREE.Mesh;
+      if (m.isMesh && !Array.isArray(m.material) && !(m.material as THREE.Material).transparent) {
+        m.castShadow = true;
+      }
     });
     this.physics = new DriftPhysics(this.track);
     this.moots = new MootManager(this.scene, this.track);
@@ -254,16 +261,16 @@ export class GameEngine {
 
     const sun = this.sunLight;
     sun.castShadow = true;
-    // Only Truck-kun casts shadows (onto the road), so a small, cheap map is enough.
+    // Tight frustum + narrow depth range around Truck-kun & overhead gantries/torii/galleries
     sun.shadow.mapSize.set(1024, 1024);
-    sun.shadow.camera.left = -18;
-    sun.shadow.camera.right = 18;
-    sun.shadow.camera.top = 18;
-    sun.shadow.camera.bottom = -18;
-    sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 700;
+    sun.shadow.camera.left = -16;
+    sun.shadow.camera.right = 16;
+    sun.shadow.camera.top = 16;
+    sun.shadow.camera.bottom = -16;
+    sun.shadow.camera.near = 250;
+    sun.shadow.camera.far = 390;
     sun.shadow.bias = -0.0004;
-    sun.shadow.normalBias = 0.04;
+    sun.shadow.normalBias = 0.035;
     this.scene.add(sun);
     this.scene.add(sun.target);
 
@@ -272,25 +279,44 @@ export class GameEngine {
   }
 
   /**
-   * Reflections: render the stage's sky into a prefiltered environment map once per
-   * stage, so metal guardrails, the road sheen and the truck pick up the sky colour.
+   * Reflections: render the stage's sky + sun disk + stage-matched ground into a prefiltered
+   * environment map once per stage, so clearcoat paint, glass, guardrails, and road sheen
+   * pick up accurate sky reflections and crisp specular sun glints.
    */
   private updateEnvironment(): void {
     if (!this.pmrem) this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    const l = STAGE_LIGHTING[this.stageConfig.theme] ?? STAGE_LIGHTING.sunset;
     const envScene = new THREE.Scene();
-    envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), this.track.skyDome.material));
-    const ground = new THREE.Mesh(
-      new THREE.CircleGeometry(48, 24),
-      new THREE.MeshBasicMaterial({ color: 0x3b4a34 })
-    );
+
+    const skyGeo = new THREE.SphereGeometry(50, 32, 16);
+    envScene.add(new THREE.Mesh(skyGeo, this.track.skyDome.material));
+
+    const groundGeo = new THREE.CircleGeometry(48, 24);
+    const groundMat = new THREE.MeshBasicMaterial({ color: l.hemiGround });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -6;
     envScene.add(ground);
+
+    // Bright sun disk in the PMREM scene gives crisp specular glints aligned with SUN_OFFSET
+    const sunDiskGeo = new THREE.SphereGeometry(4.2, 12, 12);
+    const sunDiskColor = new THREE.Color(l.sunColor).multiplyScalar(5.5);
+    const sunDiskMat = new THREE.MeshBasicMaterial({ color: sunDiskColor });
+    const sunDisk = new THREE.Mesh(sunDiskGeo, sunDiskMat);
+    sunDisk.position.copy(SUN_OFFSET).multiplyScalar(42);
+    envScene.add(sunDisk);
+
     const target = this.pmrem.fromScene(envScene, 0.02, 0.1, 120);
+    skyGeo.dispose();
+    groundGeo.dispose();
+    groundMat.dispose();
+    sunDiskGeo.dispose();
+    sunDiskMat.dispose();
+
     this.envTarget?.dispose();
     this.envTarget = target;
     this.scene.environment = target.texture;
-    this.scene.environmentIntensity = 0.55;
+    this.scene.environmentIntensity = 0.62;
   }
 
   /** Keep the shadow frustum centred on Truck-kun. */
@@ -415,8 +441,9 @@ export class GameEngine {
     this.stageConfig = getStageConfig(stageNum);
     this.applyStageAtmosphere(this.stageConfig);
 
-    // Swap track geometry cleanly
+    // Swap track geometry cleanly and free GPU resources from the previous stage
     this.scene.remove(this.track.group);
+    this.track.dispose();
     this.track = new TougeTrack(this.stageConfig);
     this.scene.add(this.track.group);
     this.updateEnvironment();
@@ -550,6 +577,10 @@ export class GameEngine {
   }
 
   private adaptResolution(frameMs: number, now: number): void {
+    if (this.skipNextResSample) {
+      this.skipNextResSample = false;
+      return;
+    }
     if (frameMs > 250) return; // tab switch or a hitch, not a real frame
     this.frameMsAvg += (frameMs - this.frameMsAvg) * 0.05;
     if (now - this.lastResChange < 1500) return;
@@ -577,6 +608,7 @@ export class GameEngine {
   private setPixelRatio(pr: number): void {
     this.pixelRatio = pr;
     this.lastResChange = performance.now();
+    this.skipNextResSample = true;
     this.renderer.setPixelRatio(pr);
     this.pipeline.setSize(window.innerWidth, window.innerHeight);
   }
@@ -687,7 +719,7 @@ export class GameEngine {
         return;
       } else if (this.mode === 'free' && st.fallTimer >= 1.25) {
         this.wasFalling = false;
-        this.physics.resetToTrack(Math.max(0, st.trackQuery.sample.index - 4));
+        this.physics.resetToTrack(Math.max(START_SAMPLE_INDEX, st.trackQuery.sample.index - 4));
       }
     }
 
@@ -899,19 +931,19 @@ export class GameEngine {
       const height = this.cameraPreset === 'far' ? 5.8 : 3.7;
       const speedPull = THREE.MathUtils.clamp((speedKmh - 70) / 90, 0, 1) * 1.4;
 
-      const desiredPos = new THREE.Vector3(
+      this._desiredCamPos.set(
         st.position.x - sinY * (dist + speedPull),
         st.position.y + height,
         st.position.z - cosY * (dist + speedPull)
       );
-      const desiredLook = new THREE.Vector3(
+      this._desiredCamLook.set(
         st.position.x + sinY * 12,
         st.position.y + 1.2,
         st.position.z + cosY * 12
       );
 
-      this.camPosSmooth.lerp(desiredPos, Math.min(1, dt * 8.5));
-      this.camLookSmooth.lerp(desiredLook, Math.min(1, dt * 11));
+      this.camPosSmooth.lerp(this._desiredCamPos, Math.min(1, dt * 8.5));
+      this.camLookSmooth.lerp(this._desiredCamLook, Math.min(1, dt * 11));
     }
 
     let shakeX = 0;
@@ -946,14 +978,20 @@ export class GameEngine {
     const ctx = this.speedlinesCtx;
     const w = this.speedlinesCanvas.width;
     const h = this.speedlinesCanvas.height;
-    ctx.clearRect(0, 0, w, h);
-
     const intensity =
       THREE.MathUtils.clamp((speedKmh - 90) / 65, 0, 1) +
       (isDrifting ? 0.28 : 0) +
       (isGutterHook ? 0.35 : 0) +
       (isCliffDanger ? 0.35 : 0);
-    if (intensity <= 0.08) return;
+    if (intensity <= 0.08) {
+      if (this.speedlinesDirty) {
+        ctx.clearRect(0, 0, w, h);
+        this.speedlinesDirty = false;
+      }
+      return;
+    }
+    ctx.clearRect(0, 0, w, h);
+    this.speedlinesDirty = true;
 
     const cx = w * 0.5;
     const cy = h * 0.5;
@@ -1018,6 +1056,12 @@ export class GameEngine {
         onProgress,
       });
     } finally {
+      for (const [stageIdx, cachedTrack] of replayTrackCache) {
+        if (cachedTrack !== this.track) {
+          cachedTrack.dispose();
+        }
+        void stageIdx;
+      }
       this.isRenderingHighlight = false;
       this.resize();
     }

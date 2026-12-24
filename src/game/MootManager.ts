@@ -64,6 +64,13 @@ export class MootManager {
   private readonly portalRingGeo = new THREE.TorusGeometry(2.1, 0.22, 10, 28);
   private readonly portalBeamGeo = new THREE.CylinderGeometry(1.75, 2.35, 38, 16, 1, true);
   private readonly bloodDropGeo = new THREE.SphereGeometry(0.11, 6, 6);
+  private readonly legGeo = new THREE.BoxGeometry(0.28, 0.65, 0.28);
+  private readonly torsoGeo = new THREE.BoxGeometry(0.86, 0.92, 0.52);
+  private readonly armGeo = new THREE.BoxGeometry(0.24, 0.72, 0.24);
+  private readonly headGeo = new THREE.BoxGeometry(0.95, 0.95, 0.95);
+  private readonly ringGeo = new THREE.RingGeometry(0.95, 1.22, 24);
+  private readonly cliffRingGeo = new THREE.RingGeometry(0.95, 1.45, 24);
+  private readonly pantsMat = new THREE.MeshStandardMaterial({ color: 0x202636, roughness: 0.8 });
   private readonly bloodPoolMat = new THREE.MeshStandardMaterial({
     color: 0x8f0612,
     emissive: 0x2a0004,
@@ -266,13 +273,31 @@ export class MootManager {
     }
   }
 
+  private disposeMootEntity(m: MootEntity): void {
+    const disposedMat = new Set<THREE.Material>([this.pantsMat, this.bloodPoolMat]);
+    m.root.traverse((obj) => {
+      const mat = (obj as THREE.Mesh | THREE.Sprite).material;
+      const mats = Array.isArray(mat) ? mat : mat ? [mat] : [];
+      for (const item of mats) {
+        if (disposedMat.has(item)) continue;
+        disposedMat.add(item);
+        const map = (item as THREE.MeshBasicMaterial).map;
+        if (map) map.dispose();
+        item.dispose();
+      }
+    });
+  }
+
   private clearAll(): void {
     for (const m of this.moots) {
       this.group.remove(m.root);
+      this.disposeMootEntity(m);
     }
     this.moots = [];
     for (const p of this.portals) {
       this.group.remove(p.group);
+      (p.ring.material as THREE.Material).dispose();
+      (p.beam.material as THREE.Material).dispose();
     }
     this.portals = [];
     for (const d of this.droplets) {
@@ -396,23 +421,22 @@ export class MootManager {
       roughness: 0.45,
       metalness: 0.1,
     });
-    const pantsMat = new THREE.MeshStandardMaterial({ color: 0x202636, roughness: 0.8 });
     const faceMat = new THREE.MeshBasicMaterial({ map: this.createFaceTexture(profile, isCliffEdge) });
 
-    const legL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.65, 0.28), pantsMat);
+    const legL = new THREE.Mesh(this.legGeo, this.pantsMat);
     legL.position.set(-0.2, 0.34, 0);
-    const legR = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.65, 0.28), pantsMat);
+    const legR = new THREE.Mesh(this.legGeo, this.pantsMat);
     legR.position.set(0.2, 0.34, 0);
 
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.92, 0.52), accentMat);
+    const torso = new THREE.Mesh(this.torsoGeo, accentMat);
     torso.position.set(0, 1.12, 0);
 
-    const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 0.24), accentMat);
+    const leftArm = new THREE.Mesh(this.armGeo, accentMat);
     leftArm.position.set(-0.6, 1.24, 0);
-    const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 0.24), accentMat);
+    const rightArm = new THREE.Mesh(this.armGeo, accentMat);
     rightArm.position.set(0.6, 1.24, 0);
 
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.95, 0.95), [
+    const head = new THREE.Mesh(this.headGeo, [
       accentMat,
       accentMat,
       accentMat,
@@ -428,7 +452,7 @@ export class MootManager {
 
     // Gold glowing target ring for high-risk cliff-edge moots!
     const targetRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.95, isCliffEdge ? 1.45 : 1.22, 24),
+      isCliffEdge ? this.cliffRingGeo : this.ringGeo,
       new THREE.MeshBasicMaterial({
         color: isCliffEdge ? '#ffd13b' : profile.accentColor,
         side: THREE.DoubleSide,
@@ -496,9 +520,19 @@ export class MootManager {
     const hitRadiusSq = 2.9 * 2.9;
 
     const dodgeSpeed = this.track.config.mootDodgeSpeed;
+    const cullDistSq = 185 * 185;
+    const tagDistSq = 125 * 125;
 
     for (const m of this.moots) {
       if (m.state === 'active') {
+        const dx = truckPos.x - m.root.position.x;
+        const dz = truckPos.z - m.root.position.z;
+        const distSq = dx * dx + dz * dz;
+        const visible = distSq <= cullDistSq;
+        m.root.visible = visible;
+        if (!visible) continue;
+
+        m.nametagSprite.visible = distSq <= tagDistSq;
         m.patrolPhase += dt * dodgeSpeed;
         this.placeOnTrack(m);
         m.bodyGroup.position.y = Math.abs(Math.sin(m.patrolPhase * 3.5)) * 0.18;
@@ -508,10 +542,8 @@ export class MootManager {
         m.targetRing.scale.setScalar(pulse);
 
         if (!truckFalling) {
-          const dx = truckPos.x - m.root.position.x;
-          const dz = truckPos.z - m.root.position.z;
           const dy = Math.abs(truckPos.y - m.root.position.y);
-          if (dx * dx + dz * dz <= hitRadiusSq && dy < 3.6) {
+          if (distSq <= hitRadiusSq && dy < 3.6) {
             const hitPos = m.root.position.clone();
             if (m.isDevCameo) {
               this.splatOnAsphalt(m, truckYaw);

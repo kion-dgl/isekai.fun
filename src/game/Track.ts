@@ -6,16 +6,24 @@ import {
   createCanopyCardsGeometry,
   createCedarGeometry,
   createConcreteTexture,
+  createDistantCanopyGeometry,
   createGrainNormalTexture,
   createGrassCardsGeometry,
   createGrassCardTexture,
   createGroundDetailTexture,
   createLeafCardTexture,
+  createLightPoolTexture,
   createTrunkGeometry,
   fbm2,
   heightCanvasToNormalMap,
   tickWind,
 } from './SceneryDetail';
+
+/** Shared normalized sun direction so directional light, PMREM reflections, and visible sun align. */
+export const SUN_DIRECTION = new THREE.Vector3(190, 240, 320).normalize();
+
+/** Spawn sample index — keeps ~30m of continuous road & scenery behind the starting camera. */
+export const START_SAMPLE_INDEX = 10;
 
 interface StagePalette {
   grass: number;
@@ -73,8 +81,48 @@ export class TougeTrack {
   public readonly bounds = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
 
   private readonly sampleCount = 460;
+  private readonly _relVec = new THREE.Vector3();
   /** Sky dome mesh; the engine renders it into an environment map for reflections. */
   public skyDome!: THREE.Mesh;
+
+  private cliffWallHeight(i: number): number {
+    return 14.0 + fbm2(i * 0.14, this.config.stageNumber * 3.1, 2, 17) * 3.2;
+  }
+
+  /** Dispose all GPU resources owned by this stage track to prevent VRAM leaks across stages. */
+  public dispose(): void {
+    const disposedGeo = new Set<THREE.BufferGeometry>();
+    const disposedMat = new Set<THREE.Material>();
+    const disposedTex = new Set<THREE.Texture>();
+
+    const disposeMat = (m: THREE.Material) => {
+      if (disposedMat.has(m)) return;
+      disposedMat.add(m);
+      const anyMat = m as unknown as Record<string, unknown>;
+      for (const key of ['map', 'normalMap', 'roughnessMap', 'emissiveMap', 'alphaMap']) {
+        const tex = anyMat[key] as THREE.Texture | null | undefined;
+        if (tex && tex !== waveNormalCache && !disposedTex.has(tex)) {
+          disposedTex.add(tex);
+          tex.dispose();
+        }
+      }
+      m.dispose();
+    };
+
+    this.group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh | THREE.Sprite;
+      if ((mesh as THREE.Mesh).geometry && !disposedGeo.has((mesh as THREE.Mesh).geometry)) {
+        disposedGeo.add((mesh as THREE.Mesh).geometry);
+        (mesh as THREE.Mesh).geometry.dispose();
+      }
+      const mat = mesh.material;
+      if (Array.isArray(mat)) {
+        for (const m of mat) disposeMat(m);
+      } else if (mat) {
+        disposeMat(mat);
+      }
+    });
+  }
 
   constructor(public readonly config: StageConfig) {
     this.roadHalfWidth = config.roadHalfWidth;
@@ -347,6 +395,18 @@ export class TougeTrack {
     ctx.fillStyle = theme === 'cyber_dusk' ? '#ff4da6' : theme === 'neon_storm' ? '#ff2a85' : '#ffaa14';
     ctx.fillRect(249, 0, 14, 512);
 
+    // Subtle ambient-occlusion darkening where asphalt meets the concrete gutters
+    const aoL = ctx.createLinearGradient(54, 0, 96, 0);
+    aoL.addColorStop(0, 'rgba(10, 12, 18, 0.38)');
+    aoL.addColorStop(1, 'rgba(10, 12, 18, 0)');
+    ctx.fillStyle = aoL;
+    ctx.fillRect(54, 0, 42, 512);
+    const aoR = ctx.createLinearGradient(458, 0, 416, 0);
+    aoR.addColorStop(0, 'rgba(10, 12, 18, 0.38)');
+    aoR.addColorStop(1, 'rgba(10, 12, 18, 0)');
+    ctx.fillStyle = aoR;
+    ctx.fillRect(416, 0, 42, 512);
+
     // Worn, speckled paint on every line
     ctx.fillStyle = 'rgba(60, 62, 72, 0.5)';
     for (const [x0, w] of [[56, 12], [444, 12], [249, 14]] as const) {
@@ -426,11 +486,13 @@ export class TougeTrack {
 
     const roadNormal = createGrainNormalTexture(this.config.stageNumber * 13 + 1, 256, 64, 5);
     roadNormal.repeat.set(5, 5);
+    roadNormal.anisotropy = 16;
+    const roadRoughness = createRoadRoughnessTexture(this.config.stageNumber, this.config.theme);
     const roadMat = new THREE.MeshStandardMaterial({
       map: this.createJapaneseRoadTexture(),
-      roughnessMap: createRoadRoughnessTexture(this.config.stageNumber),
+      roughnessMap: roadRoughness,
       normalMap: roadNormal,
-      normalScale: new THREE.Vector2(0.5, 0.5),
+      normalScale: new THREE.Vector2(0.55, 0.55),
       roughness: 1.0,
       metalness: 0.0,
       side: THREE.DoubleSide,
@@ -482,7 +544,7 @@ export class TougeTrack {
 
     // Japanese asphalt stencils
     const stencilSpecs: Array<{ idx: number; text: string; sub?: string; color: string; lane: number }> = [
-      { idx: 18, text: `ST${this.config.stageNumber}`, sub: 'GO!!', color: '#00f0ff', lane: 0 },
+      { idx: START_SAMPLE_INDEX + 10, text: `ST${this.config.stageNumber}`, sub: 'GO!!', color: '#00f0ff', lane: 0 },
       { idx: 68, text: '減速', sub: 'SLOW', color: '#ffd24c', lane: 2.2 },
       { idx: 132, text: '急', sub: 'CURVE', color: '#ff5277', lane: -2.2 },
       { idx: 208, text: '危険', sub: 'CLIFF', color: '#ff2a55', lane: 0 },
@@ -506,21 +568,30 @@ export class TougeTrack {
       this.group.add(plane);
     }
 
-    // Final crosswalks right before checkpoint portal
+    // Final crosswalks right before checkpoint portal (single InstancedMesh)
     const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf4f8ff });
+    const stripeGeo = new THREE.PlaneGeometry(0.68, 4.2);
+    const stripeMatrices: THREE.Matrix4[] = [];
+    const cwDummy = new THREE.Object3D();
+    const cwBasis = new THREE.Matrix4();
+    const cwLocalX = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
     for (const idx of [405, 424, 442]) {
       const s = this.samples[idx];
-      const cw = new THREE.Group();
-      cw.position.copy(s.center).add(new THREE.Vector3(0, 0.06, 0));
-      cw.lookAt(s.center.x + s.tangent.x, s.center.y + 0.06, s.center.z + s.tangent.z);
       const count = Math.max(3, Math.floor(this.roadHalfWidth / 1.4));
+      cwBasis.makeBasis(s.right, s.up, s.tangent.clone().negate());
       for (let k = -count; k <= count; k++) {
-        const stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 4.2), stripeMat);
-        stripe.rotation.x = -Math.PI / 2;
-        stripe.position.x = k * 1.2;
-        cw.add(stripe);
+        cwDummy.position.copy(s.center).addScaledVector(s.right, k * 1.2);
+        cwDummy.position.y += 0.06;
+        cwDummy.quaternion.setFromRotationMatrix(cwBasis);
+        cwDummy.updateMatrix();
+        stripeMatrices.push(cwDummy.matrix.clone().multiply(cwLocalX));
       }
-      this.group.add(cw);
+    }
+    if (stripeMatrices.length > 0) {
+      const cwInst = new THREE.InstancedMesh(stripeGeo, stripeMat, stripeMatrices.length);
+      stripeMatrices.forEach((m, i) => cwInst.setMatrixAt(i, m));
+      cwInst.computeBoundingSphere();
+      this.group.add(cwInst);
     }
   }
 
@@ -656,11 +727,11 @@ export class TougeTrack {
           const top0 = e0
             .clone()
             .addScaledVector(s0.right, side * 3.8)
-            .add(new THREE.Vector3(0, 12.5 + ((i * 7) % 5), 0));
+            .add(new THREE.Vector3(0, this.cliffWallHeight(i), 0));
           const top1 = e1
             .clone()
             .addScaledVector(s1.right, side * 3.8)
-            .add(new THREE.Vector3(0, 12.5 + (((i + 1) * 7) % 5), 0));
+            .add(new THREE.Vector3(0, this.cliffWallHeight(i + 1), 0));
           addQuad(
             cliffPos,
             cliffIdx,
@@ -892,7 +963,10 @@ export class TougeTrack {
     const poleMats: THREE.Matrix4[] = [];
     const armMats: THREE.Matrix4[] = [];
     const bulbMats: THREE.Matrix4[] = [];
+    const poolMats: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
+    const poolBasis = new THREE.Matrix4();
+    const poolRotX = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
 
     for (let i = 6; i < N - 6; i += 14) {
       const s = this.samples[i];
@@ -915,6 +989,15 @@ export class TougeTrack {
       dummy.position.set(bulbPos.x, base.y + 7.25, bulbPos.z);
       dummy.updateMatrix();
       bulbMats.push(dummy.matrix.clone());
+
+      // Ground light-pool right under the lamp (zero dynamic PointLights!)
+      const poolPos = s.center.clone().addScaledVector(s.right, side * (this.roadHalfWidth * 0.48));
+      poolBasis.makeBasis(s.right, s.up, s.tangent.clone().negate());
+      dummy.position.set(poolPos.x, poolPos.y + 0.05, poolPos.z);
+      dummy.quaternion.setFromRotationMatrix(poolBasis);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      poolMats.push(dummy.matrix.clone().multiply(poolRotX));
     }
 
     const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, poleMats.length);
@@ -928,6 +1011,22 @@ export class TougeTrack {
     const bulbInst = new THREE.InstancedMesh(bulbGeo, bulbMat, bulbMats.length);
     bulbMats.forEach((m, i) => bulbInst.setMatrixAt(i, m));
     this.group.add(bulbInst);
+
+    if (poolMats.length > 0) {
+      const poolOpacity = this.config.theme === 'sunset' ? 0.14 : 0.34;
+      const poolMat = new THREE.MeshBasicMaterial({
+        map: createLightPoolTexture(),
+        color: this.config.theme === 'neon_storm' ? 0x6bf7ff : 0xffcc6e,
+        transparent: true,
+        opacity: poolOpacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const poolInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(11.5, 13.5), poolMat, poolMats.length);
+      poolMats.forEach((m, i) => poolInst.setMatrixAt(i, m));
+      poolInst.computeBoundingSphere();
+      this.group.add(poolInst);
+    }
 
     // Orange Convex Hairpin Mirrors
     const mirrorPostMat = new THREE.MeshStandardMaterial({ color: 0xffaa00, roughness: 0.4 });
@@ -964,7 +1063,7 @@ export class TougeTrack {
           : 'FINAL STAGE';
 
     this.addOverheadGantry(
-      this.samples[4],
+      this.samples[START_SAMPLE_INDEX + 4],
       `${cfg.stageLabel} // ${cfg.stageTitle}`,
       isFinalStage
         ? `STAGE 4 OF 4  •  x${cfg.scoreMultiplier.toFixed(1)} SCORE  •  REACH GRAND FINISH!`
@@ -1025,8 +1124,10 @@ export class TougeTrack {
     const pillarMat = new THREE.MeshStandardMaterial({ color: 0x455066, metalness: 0.6, roughness: 0.35 });
     const leftP = new THREE.Mesh(new THREE.BoxGeometry(0.75, 8.6, 0.75), pillarMat);
     leftP.position.set(-span, 4.3, 0);
+    leftP.castShadow = true;
     const rightP = new THREE.Mesh(new THREE.BoxGeometry(0.75, 8.6, 0.75), pillarMat);
     rightP.position.set(span, 4.3, 0);
+    rightP.castShadow = true;
 
     const canvas = document.createElement('canvas');
     canvas.width = 1024;
@@ -1054,6 +1155,7 @@ export class TougeTrack {
       new THREE.MeshBasicMaterial({ map: tex })
     );
     sign.position.set(0, 7.8, 0);
+    sign.castShadow = true;
 
     g.add(leftP, rightP, sign);
     this.group.add(g);
@@ -1122,15 +1224,19 @@ export class TougeTrack {
 
     const leftCol = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.52, 10.5, 10), redMat);
     leftCol.position.set(-span, 5.2, 0);
+    leftCol.castShadow = true;
     const rightCol = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.52, 10.5, 10), redMat);
     rightCol.position.set(span, 5.2, 0);
+    rightCol.castShadow = true;
 
     const topBeam = new THREE.Mesh(new THREE.BoxGeometry(span * 2 + 5.2, 1.0, 1.3), redMat);
     topBeam.position.set(0, 10.5, 0);
+    topBeam.castShadow = true;
     const topCap = new THREE.Mesh(new THREE.BoxGeometry(span * 2 + 6.0, 0.4, 1.5), darkMat);
     topCap.position.set(0, 11.15, 0);
     const midBeam = new THREE.Mesh(new THREE.BoxGeometry(span * 2 + 2.4, 0.7, 0.75), redMat);
     midBeam.position.set(0, 8.4, 0);
+    midBeam.castShadow = true;
 
     g.add(leftCol, rightCol, topBeam, topCap, midBeam);
     this.group.add(g);
@@ -1284,20 +1390,25 @@ export class TougeTrack {
     floorGeo.computeVertexNormals();
     this.group.add(new THREE.Mesh(floorGeo, new THREE.MeshLambertMaterial({ vertexColors: true })));
 
+    const waveNormal = createWaveNormalTexture();
+    waveNormal.repeat.set(40, 40);
     const bay = new THREE.Mesh(
       new THREE.PlaneGeometry(900, 900),
       new THREE.MeshStandardMaterial({
         color: this.config.theme === 'neon_storm' ? 0x2678b8 : 0x3b6ea5,
         emissive: 0x2b3e5e,
-        normalMap: createWaveNormalTexture(),
+        normalMap: waveNormal,
         normalScale: new THREE.Vector2(0.45, 0.45),
-        roughness: 0.18,
-        metalness: 0.55,
+        roughness: 0.16,
+        metalness: 0.58,
       })
     );
-    (bay.material as THREE.MeshStandardMaterial).normalMap!.repeat.set(40, 40);
     bay.rotation.x = -Math.PI / 2;
     bay.position.set(-220, -34.2, 260);
+    bay.onBeforeRender = () => {
+      const t = performance.now() * 0.00018;
+      waveNormal.offset.set(t % 1, (t * 0.65) % 1);
+    };
     this.group.add(bay);
 
     const neonColors = [0xff2a85, 0x00e5ff, 0xffd13b, 0x9b5dff, 0x2dff88];
@@ -1366,7 +1477,8 @@ export class TougeTrack {
       new THREE.SphereGeometry(44, 24, 24),
       new THREE.MeshBasicMaterial({ color: sunColor, fog: false })
     );
-    sun.position.set(160, 145, 760);
+    // Align visible sun & halo with SUN_DIRECTION so specular glints point toward the sun
+    sun.position.set(80, 40, 160).addScaledVector(SUN_DIRECTION, 800);
     this.group.add(sun);
 
     // Low mist drifting through the valley
@@ -1557,7 +1669,7 @@ export class TougeTrack {
       const oz = s.center.z + s.right.z * side * (SH + 40);
       const floorRel = this.floorHeight(ox, oz) - s.center.y - 1;
       if (b === 'cliff_wall') {
-        const top = 12.5 + ((i * 7) % 5);
+        const top = this.cliffWallHeight(i);
         return [[3.6, top - 0.6], [6, top + 0.8], [14, top + 5], [30, top + 12], [50, top + 19], [72, top + 24]];
       }
       if (b === 'guardrail') {
@@ -1694,6 +1806,8 @@ export class TougeTrack {
     const trunkMats: THREE.Matrix4[] = [];
     const broadMats: THREE.Matrix4[] = [];
     const broadCols: THREE.Color[] = [];
+    const valleyBroadMats: THREE.Matrix4[] = [];
+    const valleyBroadCols: THREE.Color[] = [];
     const cedarMats: THREE.Matrix4[] = [];
     const cedarCols: THREE.Color[] = [];
     const bushMats: THREE.Matrix4[] = [];
@@ -1701,7 +1815,16 @@ export class TougeTrack {
     const leaves = pal.leaves.map((h) => new THREE.Color(h));
     const pick = () => leaves[Math.floor(rand() * leaves.length)].clone().multiplyScalar(0.85 + rand() * 0.3);
 
-    const plant = (x: number, y: number, z: number, scale: number, cedar: boolean, outX = 0, outZ = 0) => {
+    const plant = (
+      x: number,
+      y: number,
+      z: number,
+      scale: number,
+      cedar: boolean,
+      outX = 0,
+      outZ = 0,
+      distant = false
+    ) => {
       dummy.position.set(x, y - 0.35, z);
       dummy.rotation.set((rand() - 0.5) * 0.08, rand() * Math.PI * 2, (rand() - 0.5) * 0.08);
       dummy.scale.set(scale, scale * (cedar ? 1.35 : 1), scale);
@@ -1713,11 +1836,13 @@ export class TougeTrack {
         dummy.scale.setScalar(scale);
         dummy.updateMatrix();
         cedarMats.push(dummy.matrix.clone());
-        cedarCols.push(pick().multiplyScalar(0.78));
+        cedarCols.push(pick().multiplyScalar(0.84));
       } else {
-        // two or three overlapping leaf clumps per broadleaf tree
-        const clumps = 2 + Math.floor(rand() * 2);
+        // Distant valley trees use 1-2 lightweight 3-card clumps instead of 2-3 heavy 10-card clumps
+        const clumps = distant ? 1 + Math.floor(rand() * 1.4) : 2 + Math.floor(rand() * 2);
         const tint = pick();
+        const targetMats = distant ? valleyBroadMats : broadMats;
+        const targetCols = distant ? valleyBroadCols : broadCols;
         for (let k = 0; k < clumps; k++) {
           const a = rand() * Math.PI * 2;
           const r = (k === 0 ? 0 : 1.2 + rand() * 1.0) * scale;
@@ -1733,8 +1858,8 @@ export class TougeTrack {
           const cs = (k === 0 ? 3.0 : 2.2 + rand() * 0.6) * scale;
           dummy.scale.set(cs, cs * 0.8, cs);
           dummy.updateMatrix();
-          broadMats.push(dummy.matrix.clone());
-          broadCols.push(tint.clone().multiplyScalar(0.92 + rand() * 0.16));
+          targetMats.push(dummy.matrix.clone());
+          targetCols.push(tint.clone().multiplyScalar(0.92 + rand() * 0.16));
         }
       }
     };
@@ -1789,7 +1914,7 @@ export class TougeTrack {
         }
       }
       if (near) continue;
-      plant(x, this.floorHeight(x, z), z, 1.1 + rand() * 0.9, rand() < 0.45);
+      plant(x, this.floorHeight(x, z), z, 1.1 + rand() * 0.9, rand() < 0.45, 0, 0, true);
     }
 
     // Roadside grass tufts: dense along the guardrail verges and on the clifftops
@@ -1870,18 +1995,25 @@ export class TougeTrack {
       alphaTest: 0.45,
       side: THREE.DoubleSide,
     });
-    addWindSway(leafMat, 0.06);
+    addWindSway(leafMat, 0.06, { wrapLight: true });
     const coreMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-    const cedarMat = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const cedarMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide });
+    addWindSway(cedarMat, 0.03, { wrapLight: true });
     const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4a3828 });
 
     // Split every instanced set into spatial chunks so the renderer can skip the ones off screen.
-    const CHUNK = 170;
-    const add = (g: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[], tints: THREE.Color[] | null, sway = false) => {
+    const add = (
+      g: THREE.BufferGeometry,
+      mat: THREE.Material,
+      mats: THREE.Matrix4[],
+      tints: THREE.Color[] | null,
+      sway = false,
+      chunkSize = 170
+    ) => {
       if (mats.length === 0) return;
       const buckets = new Map<string, number[]>();
       mats.forEach((m, i) => {
-        const key = `${Math.floor(m.elements[12] / CHUNK)},${Math.floor(m.elements[14] / CHUNK)}`;
+        const key = `${Math.floor(m.elements[12] / chunkSize)},${Math.floor(m.elements[14] / chunkSize)}`;
         let b = buckets.get(key);
         if (!b) buckets.set(key, (b = []));
         b.push(i);
@@ -1897,19 +2029,24 @@ export class TougeTrack {
         this.group.add(inst);
       }
     };
+    const coreGeo = new THREE.IcosahedronGeometry(0.62, 0);
     add(createTrunkGeometry(6), trunkMat, trunkMats, null);
     // dark inner volume so the leaf cards never look see-through
-    add(new THREE.IcosahedronGeometry(0.62, 0), coreMat, broadMats, broadCols.map((cc) => cc.clone().multiplyScalar(0.55)));
-    add(createCanopyCardsGeometry(10, this.config.stageNumber), leafMat, broadMats, broadCols, true);
-    add(createCedarGeometry(), cedarMat, cedarMats, cedarCols);
-    add(createCanopyCardsGeometry(6, 40 + this.config.stageNumber), leafMat, bushMats, bushCols, true);
+    add(coreGeo, coreMat, broadMats, broadCols.map((cc) => cc.clone().multiplyScalar(0.55)));
+    add(createCanopyCardsGeometry(9, this.config.stageNumber), leafMat, broadMats, broadCols, true);
+    // Distant valley-floor broadleaves: dark inner core + lightweight 3-card canopy LOD
+    add(coreGeo, coreMat, valleyBroadMats, valleyBroadCols.map((cc) => cc.clone().multiplyScalar(0.58)), false, 240);
+    add(createDistantCanopyGeometry(this.config.stageNumber + 21), leafMat, valleyBroadMats, valleyBroadCols, true, 240);
+    add(createCedarGeometry(), cedarMat, cedarMats, cedarCols, true);
+    add(createCanopyCardsGeometry(5, 40 + this.config.stageNumber), leafMat, bushMats, bushCols, true, 120);
     const grassMat = new THREE.MeshLambertMaterial({
       map: createGrassCardTexture(this.config.stageNumber * 17 + 2),
       alphaTest: 0.4,
       side: THREE.DoubleSide,
     });
-    addWindSway(grassMat, 0.05);
-    add(createGrassCardsGeometry(), grassMat, grassMats, grassCols, true);
+    // Smoothly shrink roadside grass to 0 beyond 115m so distant hills generate zero alpha-test fragments
+    addWindSway(grassMat, 0.05, { wrapLight: true, fadeStart: 75, fadeEnd: 115 });
+    add(createGrassCardsGeometry(), grassMat, grassMats, grassCols, true, 90);
   }
 
   /**
@@ -1982,7 +2119,7 @@ export class TougeTrack {
       };
       extrude(profileSlab, slab, slabIdx);
       extrude(profileSoil, soil, soilIdx);
-      const mk = (arr: number[], ia: number[], mat: THREE.Material) => {
+      const mk = (arr: number[], ia: number[], mat: THREE.Material, castShadow = false) => {
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
         // planar UVs from world xz for the concrete texture
@@ -1992,20 +2129,24 @@ export class TougeTrack {
         g.setIndex(ia);
         g.computeVertexNormals();
         const m = new THREE.Mesh(g, mat);
+        m.castShadow = castShadow;
         (m.material as THREE.Material).side = THREE.DoubleSide;
         this.group.add(m);
       };
-      mk(slab, slabIdx, concrete);
+      mk(slab, slabIdx, concrete, true);
       mk(soil, soilIdx, new THREE.MeshLambertMaterial({ color: pal.grass }));
 
-      // Columns on every open or guardrail side, ribs across the ceiling, sodium lights
+      // Columns on every open or guardrail side, ribs across the ceiling, sodium lights + floor pools
       const colGeo = new THREE.BoxGeometry(0.7, roofY, 0.9);
       const ribGeo = new THREE.BoxGeometry(W * 2 + 1.2, 0.55, 0.6);
       const lampGeo = new THREE.BoxGeometry(0.3, 0.1, 1.6);
       const colM: THREE.Matrix4[] = [];
       const ribM: THREE.Matrix4[] = [];
       const lampM: THREE.Matrix4[] = [];
+      const sodiumPoolM: THREE.Matrix4[] = [];
       const d = new THREE.Object3D();
+      const sBasis = new THREE.Matrix4();
+      const sRotX = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
       for (let i = i0; i <= i1; i++) {
         const s = this.samples[i];
         const yaw = Math.atan2(s.tangent.x, s.tangent.z);
@@ -2029,15 +2170,38 @@ export class TougeTrack {
         if ((i - i0) % 2 === 1) {
           d.position.set(s.center.x, s.center.y + roofY - 0.08, s.center.z);
           d.rotation.set(0, yaw, 0);
+          d.scale.set(1, 1, 1);
           d.updateMatrix();
           lampM.push(d.matrix.clone());
+
+          sBasis.makeBasis(s.right, s.up, s.tangent.clone().negate());
+          d.position.set(s.center.x, s.center.y + 0.055, s.center.z);
+          d.quaternion.setFromRotationMatrix(sBasis);
+          d.scale.set(1, 1, 1);
+          d.updateMatrix();
+          sodiumPoolM.push(d.matrix.clone().multiply(sRotX));
         }
       }
       for (const [g, mat, ms] of [[colGeo, concrete, colM], [ribGeo, concrete, ribM], [lampGeo, sodium, lampM]] as const) {
         if (ms.length === 0) continue;
         const inst = new THREE.InstancedMesh(g, mat, ms.length);
         ms.forEach((m, k) => inst.setMatrixAt(k, m));
+        inst.computeBoundingSphere();
         this.group.add(inst);
+      }
+      if (sodiumPoolM.length > 0) {
+        const sPoolMat = new THREE.MeshBasicMaterial({
+          map: createLightPoolTexture(),
+          color: 0xffa63d,
+          transparent: true,
+          opacity: 0.36,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const sPoolInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(10.5, 9.5), sPoolMat, sodiumPoolM.length);
+        sodiumPoolM.forEach((m, k) => sPoolInst.setMatrixAt(k, m));
+        sPoolInst.computeBoundingSphere();
+        this.group.add(sPoolInst);
       }
 
       // Portal beams with a name plate at each end
@@ -2046,14 +2210,18 @@ export class TougeTrack {
         const beam = new THREE.Mesh(new THREE.BoxGeometry(W * 2 + 2.4, 1.6, 1.2), concrete);
         beam.position.set(s.center.x, s.center.y + roofY + 0.4, s.center.z);
         beam.rotation.y = Math.atan2(s.tangent.x, s.tangent.z) + Math.PI / 2;
+        beam.castShadow = true;
         this.group.add(beam);
       }
     }
 
-    // Bridge piers under the road above, kept clear of the road below
+    // Bridge piers & caps under the road above (instanced for minimal draw calls)
     const pierGeo = new THREE.CylinderGeometry(1.25, 1.6, 1, 20);
     pierGeo.translate(0, 0.5, 0);
     const capGeo = new THREE.BoxGeometry(SH * 2 + 1.5, 1.6, 2.6);
+    const pierMatrices: THREE.Matrix4[] = [];
+    const capMatrices: THREE.Matrix4[] = [];
+    const pDummy = new THREE.Object3D();
     const upper = [...upperHits].sort((a, b) => a - b);
     const placed: number[] = [];
     for (const j of upper) {
@@ -2083,16 +2251,30 @@ export class TougeTrack {
           const bottom = this.floorHeight(px, pz) - 1;
           const top = s.center.y - 3.2;
           if (top - bottom < 4) continue;
-          const pier = new THREE.Mesh(pierGeo, concrete);
-          pier.position.set(px, bottom, pz);
-          pier.scale.y = top - bottom;
-          this.group.add(pier);
+          pDummy.position.set(px, bottom, pz);
+          pDummy.rotation.set(0, 0, 0);
+          pDummy.scale.set(1, top - bottom, 1);
+          pDummy.updateMatrix();
+          pierMatrices.push(pDummy.matrix.clone());
         }
-        const cap = new THREE.Mesh(capGeo, concrete);
-        cap.position.set(s.center.x, s.center.y - 3.4, s.center.z);
-        cap.rotation.y = Math.atan2(s.tangent.x, s.tangent.z) + Math.PI / 2;
-        this.group.add(cap);
+        pDummy.position.set(s.center.x, s.center.y - 3.4, s.center.z);
+        pDummy.rotation.set(0, Math.atan2(s.tangent.x, s.tangent.z) + Math.PI / 2, 0);
+        pDummy.scale.set(1, 1, 1);
+        pDummy.updateMatrix();
+        capMatrices.push(pDummy.matrix.clone());
       }
+    }
+    if (pierMatrices.length > 0) {
+      const pierInst = new THREE.InstancedMesh(pierGeo, concrete, pierMatrices.length);
+      pierMatrices.forEach((m, k) => pierInst.setMatrixAt(k, m));
+      pierInst.computeBoundingSphere();
+      this.group.add(pierInst);
+    }
+    if (capMatrices.length > 0) {
+      const capInst = new THREE.InstancedMesh(capGeo, concrete, capMatrices.length);
+      capMatrices.forEach((m, k) => capInst.setMatrixAt(k, m));
+      capInst.computeBoundingSphere();
+      this.group.add(capInst);
     }
   }
 
@@ -2233,6 +2415,8 @@ export class TougeTrack {
       return new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide });
     });
     const geo = new THREE.PlaneGeometry(4.4, 1.1);
+    const byBrand: THREE.Matrix4[][] = mats.map(() => []);
+    const bDummy = new THREE.Object3D();
     let n = 0;
     for (let i = 20; i < N - 20; i += 11) {
       const s = this.samples[i];
@@ -2242,12 +2426,19 @@ export class TougeTrack {
         if (b !== 'guardrail' || bNext !== 'guardrail') continue;
         if ((i + (side > 0 ? 5 : 0)) % 22 > 11) continue;
         const p = s.center.clone().addScaledVector(s.right, side * (this.shoulderHalfWidth + 0.2));
-        const m = new THREE.Mesh(geo, mats[n++ % mats.length]);
-        m.position.set(p.x, p.y + 1.1, p.z);
-        m.lookAt(s.center.x, p.y + 1.1, s.center.z);
-        this.group.add(m);
+        bDummy.position.set(p.x, p.y + 1.1, p.z);
+        bDummy.lookAt(s.center.x, p.y + 1.1, s.center.z);
+        bDummy.updateMatrix();
+        byBrand[n++ % mats.length].push(bDummy.matrix.clone());
       }
     }
+    byBrand.forEach((ms, idx) => {
+      if (ms.length === 0) return;
+      const inst = new THREE.InstancedMesh(geo, mats[idx], ms.length);
+      ms.forEach((m, k) => inst.setMatrixAt(k, m));
+      inst.computeBoundingSphere();
+      this.group.add(inst);
+    });
   }
 
   public getClosestSample(pos: THREE.Vector3, hintIndex?: number): TrackQuery {
@@ -2285,7 +2476,7 @@ export class TougeTrack {
     }
 
     const sample = this.samples[bestIdx];
-    const rel = new THREE.Vector3().subVectors(pos, sample.center);
+    const rel = this._relVec.subVectors(pos, sample.center);
     const lateralOffset = rel.dot(sample.right);
     const absLat = Math.abs(lateralOffset);
     const side: -1 | 1 = lateralOffset >= 0 ? 1 : -1;
@@ -2325,7 +2516,11 @@ export class TougeTrack {
       barrierSide: outOfBounds > 0 ? side : 0,
       fellOffCliff,
       cliffDanger,
-      progressNorm: bestIdx / (N - 1),
+      progressNorm: THREE.MathUtils.clamp(
+        (bestIdx - START_SAMPLE_INDEX) / (N - 1 - START_SAMPLE_INDEX),
+        0,
+        1
+      ),
       reachedCheckpoint: bestIdx >= N - 7,
     };
   }
@@ -2509,24 +2704,28 @@ function createMistTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createRoadRoughnessTexture(seed: number): THREE.CanvasTexture {
+function createRoadRoughnessTexture(seed: number, theme: StageConfig['theme']): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
   const rand = mulberry32(seed * 101 + 9);
-  ctx.fillStyle = 'rgb(205,205,205)';
+  const dampShift = theme === 'neon_storm' ? -45 : theme === 'cyber_dusk' || theme === 'overdrive' ? -24 : 0;
+  const clampV = (v: number) => Math.max(60, Math.min(250, v + dampShift));
+  const baseV = clampV(202);
+  ctx.fillStyle = `rgb(${baseV},${baseV},${baseV})`;
   ctx.fillRect(0, 0, 256, 512);
   // polished tyre lanes (same lane layout as the colour map, at half width)
-  ctx.fillStyle = 'rgb(150,150,150)';
+  const laneV = clampV(142);
+  ctx.fillStyle = `rgb(${laneV},${laneV},${laneV})`;
   for (const x of [54, 89, 149, 184]) ctx.fillRect(x, 0, 18, 512);
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 48; i++) {
     const x = rand() * 256;
     const y = rand() * 512;
-    const r = 10 + rand() * 40;
+    const r = 10 + rand() * 44;
     const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    const v = rand() < 0.5 ? 130 : 235;
-    g.addColorStop(0, `rgba(${v},${v},${v},0.5)`);
+    const v = clampV(rand() < 0.55 ? 118 : 235);
+    g.addColorStop(0, `rgba(${v},${v},${v},0.55)`);
     g.addColorStop(1, `rgba(${v},${v},${v},0)`);
     ctx.fillStyle = g;
     ctx.fillRect(x - r, y - r, r * 2, r * 2);
@@ -2538,6 +2737,7 @@ function createRoadRoughnessTexture(seed: number): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 16;
   return tex;
 }
 

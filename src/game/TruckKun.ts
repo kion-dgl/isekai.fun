@@ -1,14 +1,20 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VehicleSkin } from '../types';
+import { createContactShadowTexture, createLightPoolTexture, createSmokePuffTexture } from './SceneryDetail';
 
-interface Particle {
-  mesh: THREE.Mesh;
+interface PooledParticle {
+  pos: THREE.Vector3;
   vel: THREE.Vector3;
   life: number;
   maxLife: number;
-  kind: 'smoke' | 'spark';
+  size0: number;
 }
+
+const MAX_SMOKE = 110;
+const MAX_SPARKS = 72;
+const MAX_SKID_SEGS = 220;
+const TRAIL_POINTS = 22;
 
 export class TruckKun {
   public readonly root = new THREE.Group();
@@ -23,27 +29,38 @@ export class TruckKun {
   private readonly sirenRightMat: THREE.MeshBasicMaterial;
   private readonly coreMat: THREE.MeshStandardMaterial;
 
-  private readonly particles: Particle[] = [];
+  private readonly smokePool: PooledParticle[] = [];
+  private readonly sparkPool: PooledParticle[] = [];
+  private readonly smokeInst: THREE.InstancedMesh;
+  private readonly smokeAlphaAttr: THREE.InstancedBufferAttribute;
+  private readonly sparkInst: THREE.InstancedMesh;
+  private readonly skidInst: THREE.InstancedMesh;
+  private skidWriteIdx = 0;
+  private skidActiveCount = 0;
+  private lastDriftLeftPos: THREE.Vector3 | null = null;
+  private lastDriftRightPos: THREE.Vector3 | null = null;
   private readonly particleRoot = new THREE.Group();
   private readonly tireStreakRoot = new THREE.Group();
   private readonly tireStreaks: THREE.Mesh[] = [];
   private readonly streakUnitGeo = new THREE.PlaneGeometry(0.32, 1.0);
+  private readonly _pDummy = new THREE.Object3D();
+  private readonly _pLook = new THREE.Vector3();
+  private readonly _pTmpA = new THREE.Vector3();
+  private readonly _pTmpB = new THREE.Vector3();
+  private readonly _skidColorDark = new THREE.Color(0x161922);
+  private readonly _skidColorRed = new THREE.Color(0x9e0715);
+  private readonly tailGlowMat: THREE.MeshBasicMaterial;
+  private readonly trailMeshes: Array<{
+    mesh: THREE.Mesh;
+    posAttr: THREE.BufferAttribute;
+    points: THREE.Vector3[];
+    active: number;
+    sideX: number;
+  }> = [];
   private redStreakDistRemaining = 0;
   private redStreakTotalDist = 14;
   private lastRearLeftPos: THREE.Vector3 | null = null;
   private lastRearRightPos: THREE.Vector3 | null = null;
-  private readonly smokeGeo = new THREE.DodecahedronGeometry(0.32, 0);
-  private readonly sparkGeo = new THREE.BoxGeometry(0.1, 0.1, 0.45);
-  private readonly smokeMat = new THREE.MeshBasicMaterial({
-    color: 0xdce7ff,
-    transparent: true,
-    opacity: 0.55,
-  });
-  private readonly sparkMat = new THREE.MeshBasicMaterial({
-    color: 0xffd54a,
-    transparent: true,
-    opacity: 0.95,
-  });
 
   private sirenTime = 0;
   private smokeAccum = 0;
@@ -52,6 +69,14 @@ export class TruckKun {
 
   constructor(scene: THREE.Scene) {
     this.brakeLightMat = new THREE.MeshBasicMaterial({ color: 0xaa1122 });
+    this.tailGlowMat = new THREE.MeshBasicMaterial({
+      map: createLightPoolTexture(),
+      color: 0xff2244,
+      transparent: true,
+      opacity: 0.35,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
     this.sirenLeftMat = new THREE.MeshBasicMaterial({ color: 0xff2a85 });
     this.sirenRightMat = new THREE.MeshBasicMaterial({ color: 0x00f0ff });
     this.coreMat = new THREE.MeshStandardMaterial({
@@ -61,14 +86,148 @@ export class TruckKun {
       roughness: 0.2,
     });
 
+    // Instanced GPU-billboarded soft tire smoke pool (1 draw call for up to 110 puffs!)
+    const smokeGeo = new THREE.PlaneGeometry(1, 1);
+    const smokeAlphas = new Float32Array(MAX_SMOKE);
+    this.smokeAlphaAttr = new THREE.InstancedBufferAttribute(smokeAlphas, 1);
+    this.smokeAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    smokeGeo.setAttribute('aAlpha', this.smokeAlphaAttr);
+    const smokeTex = createSmokePuffTexture();
+    const smokeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: smokeTex },
+        uColor: { value: new THREE.Color(0xe6eefc) },
+      },
+      vertexShader: /* glsl */ `
+        attribute float aAlpha;
+        varying vec2 vUv;
+        varying float vAlpha;
+        void main() {
+          vUv = uv;
+          vAlpha = aAlpha;
+          vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          float scale = length(vec3(instanceMatrix[0].xyz));
+          mvPosition.xy += position.xy * scale;
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uMap;
+        uniform vec3 uColor;
+        varying vec2 vUv;
+        varying float vAlpha;
+        void main() {
+          vec4 tex = texture2D(uMap, vUv);
+          float a = tex.a * vAlpha;
+          if (a < 0.01) discard;
+          gl_FragColor = vec4(tex.rgb * uColor, a);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.smokeInst = new THREE.InstancedMesh(smokeGeo, smokeMat, MAX_SMOKE);
+    this.smokeInst.count = 0;
+    this.smokeInst.frustumCulled = false;
+    this.particleRoot.add(this.smokeInst);
+
+    // Instanced spark streaks (1 draw call for up to 72 sparks!)
+    const sparkGeo = new THREE.BoxGeometry(0.075, 0.075, 0.55);
+    const sparkMat = new THREE.MeshBasicMaterial({
+      color: 0xffd54a,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.sparkInst = new THREE.InstancedMesh(sparkGeo, sparkMat, MAX_SPARKS);
+    this.sparkInst.count = 0;
+    this.sparkInst.frustumCulled = false;
+    this.particleRoot.add(this.sparkInst);
+
+    // Pooled 1-draw-call drift skidmark & red tire streak ring buffer
+    const skidMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.44,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    });
+    this.skidInst = new THREE.InstancedMesh(this.streakUnitGeo, skidMat, MAX_SKID_SEGS);
+    this.skidInst.count = 0;
+    this.skidInst.frustumCulled = false;
+    this.tireStreakRoot.add(this.skidInst);
+
+    // Soft contact shadow directly under Truck-kun's chassis
+    const contactShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.85, 5.35),
+      new THREE.MeshBasicMaterial({
+        map: createContactShadowTexture(),
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      })
+    );
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.set(0, 0.045, 0.02);
+    this.root.add(contactShadow);
+
     this.root.add(this.bodyTiltGroup);
     this.bodyTiltGroup.add(this.modelContainer);
     this.buildPlaceholderKeiTruck();
     this.buildWheels();
     this.buildHeadlights();
+    this.buildTaillightTrails();
     scene.add(this.root);
     scene.add(this.particleRoot);
     scene.add(this.tireStreakRoot);
+  }
+
+  private buildTaillightTrails(): void {
+    for (const sideX of [-0.68, 0.68]) {
+      const vertCount = TRAIL_POINTS * 2;
+      const positions = new Float32Array(vertCount * 3);
+      const colors = new Float32Array(vertCount * 3);
+      const indices: number[] = [];
+      for (let i = 0; i < TRAIL_POINTS; i++) {
+        const fade = Math.pow(1 - i / (TRAIL_POINTS - 1), 1.6);
+        // Additive red ribbon fades smoothly to black (invisible)
+        for (let k = 0; k < 2; k++) {
+          const vi = (i * 2 + k) * 3;
+          colors[vi] = 1.0 * fade;
+          colors[vi + 1] = 0.08 * fade;
+          colors[vi + 2] = 0.18 * fade;
+        }
+        if (i < TRAIL_POINTS - 1) {
+          const a = i * 2;
+          indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      const posAttr = new THREE.BufferAttribute(positions, 3);
+      posAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('position', posAttr);
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geo.setIndex(indices);
+      const mat = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.frustumCulled = false;
+      mesh.visible = false;
+      this.particleRoot.add(mesh);
+      const points = Array.from({ length: TRAIL_POINTS }, () => new THREE.Vector3());
+      this.trailMeshes.push({ mesh, posAttr, points, active: 0, sideX });
+    }
   }
 
   public getVehicleSkin(): VehicleSkin {
@@ -101,11 +260,40 @@ export class TruckKun {
     this.redStreakDistRemaining = 0;
     this.lastRearLeftPos = null;
     this.lastRearRightPos = null;
+    this.lastDriftLeftPos = null;
+    this.lastDriftRightPos = null;
+    this.skidWriteIdx = 0;
+    this.skidActiveCount = 0;
+    this.skidInst.count = 0;
+    for (const tr of this.trailMeshes) {
+      tr.active = 0;
+      tr.mesh.visible = false;
+    }
     for (const m of this.tireStreaks) {
       this.tireStreakRoot.remove(m);
       (m.material as THREE.Material).dispose();
     }
     this.tireStreaks.length = 0;
+  }
+
+  private pushSkidSegment(prev: THREE.Vector3, curr: THREE.Vector3, isRed: boolean): void {
+    const len = prev.distanceTo(curr);
+    if (len < 0.14 || len > 5.0) return;
+
+    this._pDummy.position.copy(prev).add(curr).multiplyScalar(0.5);
+    this._pDummy.lookAt(curr);
+    this._pDummy.rotateX(Math.PI / 2);
+    this._pDummy.scale.set(isRed ? 1.15 : 0.95, len + 0.08, 1);
+    this._pDummy.updateMatrix();
+
+    const slot = this.skidWriteIdx;
+    this.skidInst.setMatrixAt(slot, this._pDummy.matrix);
+    this.skidInst.setColorAt(slot, isRed ? this._skidColorRed : this._skidColorDark);
+    this.skidWriteIdx = (this.skidWriteIdx + 1) % MAX_SKID_SEGS;
+    this.skidActiveCount = Math.min(MAX_SKID_SEGS, this.skidActiveCount + 1);
+    this.skidInst.count = this.skidActiveCount;
+    this.skidInst.instanceMatrix.needsUpdate = true;
+    if (this.skidInst.instanceColor) this.skidInst.instanceColor.needsUpdate = true;
   }
 
   private getRearWheelWorldPos(sideX: number): THREE.Vector3 {
@@ -193,25 +381,35 @@ export class TruckKun {
 
   private buildPlaceholderKeiTruck(): void {
     // Built facing +Z (front cab at +Z, flatbed at -Z)
-    const whitePaint = new THREE.MeshStandardMaterial({
+    // Automotive clearcoat on the hero cab catches the PMREM sky & sun reflections crisply
+    const whitePaint = new THREE.MeshPhysicalMaterial({
       color: 0xf4f7fc,
-      roughness: 0.35,
-      metalness: 0.15,
+      roughness: 0.28,
+      metalness: 0.12,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.12,
     });
     const darkTrim = new THREE.MeshStandardMaterial({
       color: 0x1b202d,
-      roughness: 0.65,
-      metalness: 0.3,
+      roughness: 0.62,
+      metalness: 0.32,
     });
-    const glassMat = new THREE.MeshStandardMaterial({
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xe6edf7,
+      roughness: 0.16,
+      metalness: 0.92,
+    });
+    const glassMat = new THREE.MeshPhysicalMaterial({
       color: 0x10253a,
       emissive: 0x081624,
-      roughness: 0.12,
-      metalness: 0.8,
+      roughness: 0.06,
+      metalness: 0.78,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
     });
     const bumperMat = new THREE.MeshStandardMaterial({
       color: 0x262c3b,
-      roughness: 0.5,
+      roughness: 0.48,
       metalness: 0.45,
     });
 
@@ -263,19 +461,52 @@ export class TruckKun {
     rearPlate.rotation.y = Math.PI;
     this.modelContainer.add(rearPlate);
 
-    // Round retro headlights
+    // Round retro headlights + chrome bezels + wipers + mirrors
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc });
     for (const side of [-1, 1]) {
-      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 12), lampMat);
+      const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.185, 0.06, 14), chromeMat);
+      bezel.rotation.x = Math.PI / 2;
+      bezel.position.set(side * 0.68, 1.04, 2.025);
+      this.modelContainer.add(bezel);
+
+      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.08, 12), lampMat);
       lamp.rotation.x = Math.PI / 2;
       lamp.position.set(side * 0.68, 1.04, 2.04);
       this.modelContainer.add(lamp);
 
-      // Side mirrors
+      // Side mirrors + arms
       const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.24, 0.1), darkTrim);
-      mirror.position.set(side * 1.04, 1.72, 1.68);
-      this.modelContainer.add(mirror);
+      mirror.position.set(side * 1.06, 1.72, 1.68);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.04), darkTrim);
+      arm.position.set(side * 0.96, 1.66, 1.68);
+      this.modelContainer.add(mirror, arm);
+
+      // Windshield wipers
+      const wiper = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.03, 0.03), darkTrim);
+      wiper.position.set(side * 0.34, 1.54, 1.91);
+      wiper.rotation.z = 0.22;
+      this.modelContainer.add(wiper);
+
+      // Rear rubber mudflaps
+      const flap = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.32, 0.04), darkTrim);
+      flap.position.set(side * 0.86, 0.34, -1.66);
+      flap.rotation.x = 0.12;
+      this.modelContainer.add(flap);
     }
+
+    // Cab headache rack (classic kei truck steel frame behind cab) + exhaust pipe
+    const rackTop = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.07, 0.07), darkTrim);
+    rackTop.position.set(0, 2.24, 0.42);
+    const rackMid = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.05, 0.05), darkTrim);
+    rackMid.position.set(0, 1.86, 0.42);
+    const rackL = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.92, 0.07), darkTrim);
+    rackL.position.set(-0.9, 1.8, 0.42);
+    const rackR = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.92, 0.07), darkTrim);
+    rackR.position.set(0.9, 1.8, 0.42);
+    const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.42, 8), chromeMat);
+    exhaust.rotation.x = Math.PI / 2;
+    exhaust.position.set(-0.62, 0.44, -2.14);
+    this.modelContainer.add(rackTop, rackMid, rackL, rackR, exhaust);
 
     // Anime Isekai Express Roof Lightbar
     const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.1, 0.26), darkTrim);
@@ -312,11 +543,16 @@ export class TruckKun {
     core.name = 'isekai-core';
     this.modelContainer.add(crate1, core);
 
-    // Rear Brake / Taillights
+    // Rear Brake / Taillights + soft additive glow halos
     for (const side of [-1, 1]) {
       const tail = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.16, 0.08), this.brakeLightMat);
       tail.position.set(side * 0.68, 0.74, -2.12);
       this.modelContainer.add(tail);
+
+      const halo = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.55), this.tailGlowMat);
+      halo.position.set(side * 0.68, 0.74, -2.17);
+      halo.rotation.y = Math.PI;
+      this.modelContainer.add(halo);
     }
   }
 
@@ -324,21 +560,25 @@ export class TruckKun {
    * Secret Final-Stage-Clear Easter Egg: Angular Stainless-Steel Cybertruck!
    */
   private buildCybertruckModel(): void {
-    const steelMat = new THREE.MeshStandardMaterial({
-      color: 0xd0dae6,
-      metalness: 0.82,
-      roughness: 0.22,
+    const steelMat = new THREE.MeshPhysicalMaterial({
+      color: 0xd4dee9,
+      metalness: 0.86,
+      roughness: 0.19,
+      clearcoat: 0.55,
+      clearcoatRoughness: 0.18,
     });
     const darkTrim = new THREE.MeshStandardMaterial({
       color: 0x151923,
       roughness: 0.7,
       metalness: 0.35,
     });
-    const armoredGlass = new THREE.MeshStandardMaterial({
+    const armoredGlass = new THREE.MeshPhysicalMaterial({
       color: 0x0b1524,
       emissive: 0x050e1c,
-      roughness: 0.08,
+      roughness: 0.05,
       metalness: 0.9,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
     });
 
     // Lower armored skid chassis
@@ -539,8 +779,10 @@ export class TruckKun {
     this.bodyTiltGroup.rotation.z = THREE.MathUtils.lerp(this.bodyTiltGroup.rotation.z, targetRoll, dt * 10);
     this.bodyTiltGroup.rotation.x = THREE.MathUtils.lerp(this.bodyTiltGroup.rotation.x, targetPitch, dt * 8);
 
-    // Taillight glow
-    this.brakeLightMat.color.setHex(braking || isDrifting ? 0xff1e3c : 0x881122);
+    // Taillight glow + additive halo intensity
+    const hotBrake = braking || isDrifting;
+    this.brakeLightMat.color.setHex(hotBrake ? 0xff1e3c : 0x881122);
+    this.tailGlowMat.opacity = hotBrake ? 0.78 : 0.22;
 
     // Flashing anime roof lightbar + spinning portal core
     this.sirenTime += dt * (isDrifting ? 14 : 6);
@@ -560,9 +802,29 @@ export class TruckKun {
       this.smokeAccum += dt * (24 + Math.abs(slipAngle) * 30);
       while (this.smokeAccum >= 1) {
         this.smokeAccum -= 1;
-        this.spawnParticle('smoke', -0.88, 0.18, -1.2);
-        this.spawnParticle('smoke', 0.88, 0.18, -1.2);
+        this.spawnSmoke(-0.88, 0.22, -1.2);
+        this.spawnSmoke(0.88, 0.22, -1.2);
       }
+    }
+
+    // Pooled dark rubber skidmarks while drifting (1 draw call!)
+    if (isDrifting && speedMs > 8 && this.redStreakDistRemaining <= 0) {
+      const currL = this.getRearWheelWorldPos(-0.92);
+      const currR = this.getRearWheelWorldPos(0.92);
+      if (this.lastDriftLeftPos && this.lastDriftRightPos) {
+        if (currL.distanceTo(this.lastDriftLeftPos) >= 0.5) {
+          this.pushSkidSegment(this.lastDriftLeftPos, currL, false);
+          this.pushSkidSegment(this.lastDriftRightPos, currR, false);
+          this.lastDriftLeftPos.copy(currL);
+          this.lastDriftRightPos.copy(currR);
+        }
+      } else {
+        this.lastDriftLeftPos = currL;
+        this.lastDriftRightPos = currR;
+      }
+    } else {
+      this.lastDriftLeftPos = null;
+      this.lastDriftRightPos = null;
     }
 
     // Gutter hook or guardrail sparks!
@@ -571,7 +833,43 @@ export class TruckKun {
       while (this.sparkAccum >= 1) {
         this.sparkAccum -= 1;
         const side = slipAngle >= 0 ? -0.95 : 0.95;
-        this.spawnParticle('spark', side, 0.25, 0.6);
+        this.spawnSpark(side, 0.25, 0.6);
+      }
+    }
+
+    // Glowing Initial-D taillight ribbons when drifting or braking at speed
+    const emitTrail = hotBrake && speedMs > 12;
+    const tailY = this.currentSkin === 'cybertruck' ? 1.4 : 0.74;
+    const tailZ = -2.16;
+    for (const tr of this.trailMeshes) {
+      if (emitTrail) {
+        this._pTmpA.set(tr.sideX, tailY, tailZ);
+        this.bodyTiltGroup.localToWorld(this._pTmpA);
+        if (tr.active === 0) {
+          for (let i = 0; i < TRAIL_POINTS; i++) tr.points[i].copy(this._pTmpA);
+          tr.active = 2;
+        } else {
+          for (let i = TRAIL_POINTS - 1; i > 0; i--) tr.points[i].copy(tr.points[i - 1]);
+          tr.points[0].copy(this._pTmpA);
+          tr.active = Math.min(TRAIL_POINTS, tr.active + 1);
+        }
+        tr.mesh.visible = true;
+      } else if (tr.active > 0) {
+        // Collapse tail smoothly when braking/drifting stops
+        for (let i = TRAIL_POINTS - 1; i > 0; i--) tr.points[i].copy(tr.points[i - 1]);
+        tr.active = Math.max(0, tr.active - 2);
+        if (tr.active === 0) tr.mesh.visible = false;
+      }
+      if (tr.mesh.visible) {
+        const halfH = 0.085;
+        for (let i = 0; i < TRAIL_POINTS; i++) {
+          const pt = tr.points[i];
+          const taper = 1 - i / (TRAIL_POINTS - 1);
+          const h = halfH * (0.35 + 0.65 * taper);
+          tr.posAttr.setXYZ(i * 2, pt.x, pt.y + h, pt.z);
+          tr.posAttr.setXYZ(i * 2 + 1, pt.x, pt.y - h, pt.z);
+        }
+        tr.posAttr.needsUpdate = true;
       }
     }
 
@@ -600,46 +898,90 @@ export class TruckKun {
       }
     }
 
-    // Update active particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
+    // Update instanced smoke puffs (1 draw call total)
+    let smokeCount = 0;
+    for (let i = this.smokePool.length - 1; i >= 0; i--) {
+      const p = this.smokePool[i];
       p.life -= dt;
       if (p.life <= 0) {
-        this.particleRoot.remove(p.mesh);
-        this.particles.splice(i, 1);
+        this.smokePool[i] = this.smokePool[this.smokePool.length - 1];
+        this.smokePool.pop();
         continue;
       }
-      p.mesh.position.addScaledVector(p.vel, dt);
+      p.pos.addScaledVector(p.vel, dt);
+      p.vel.y += dt * 1.5;
+      p.vel.multiplyScalar(Math.max(0.7, 1 - dt * 1.6));
       const frac = p.life / p.maxLife;
-      if (p.kind === 'smoke') {
-        p.mesh.scale.setScalar(0.6 + (1 - frac) * 2.2);
-        p.vel.y += dt * 1.4;
-      } else {
-        p.vel.y -= dt * 14;
-        p.mesh.scale.setScalar(frac);
+      const scale = p.size0 * (0.75 + (1 - frac) * 2.6);
+      this._pDummy.position.copy(p.pos);
+      this._pDummy.rotation.set(0, 0, 0);
+      this._pDummy.scale.setScalar(scale);
+      this._pDummy.updateMatrix();
+      this.smokeInst.setMatrixAt(smokeCount, this._pDummy.matrix);
+      // Soft ease-in, smooth fade-out
+      const alpha = Math.min(1, (1 - frac) * 5.0) * frac * 0.56;
+      this.smokeAlphaAttr.setX(smokeCount, alpha);
+      smokeCount++;
+    }
+    this.smokeInst.count = smokeCount;
+    if (smokeCount > 0) {
+      this.smokeInst.instanceMatrix.needsUpdate = true;
+      this.smokeAlphaAttr.needsUpdate = true;
+    }
+
+    // Update instanced sparks (1 draw call total)
+    let sparkCount = 0;
+    for (let i = this.sparkPool.length - 1; i >= 0; i--) {
+      const p = this.sparkPool[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.sparkPool[i] = this.sparkPool[this.sparkPool.length - 1];
+        this.sparkPool.pop();
+        continue;
       }
+      p.pos.addScaledVector(p.vel, dt);
+      p.vel.y -= dt * 14;
+      const frac = p.life / p.maxLife;
+      this._pDummy.position.copy(p.pos);
+      this._pLook.copy(p.pos).add(p.vel);
+      this._pDummy.lookAt(this._pLook);
+      this._pDummy.scale.set(frac, frac, 0.5 + frac * 1.1);
+      this._pDummy.updateMatrix();
+      this.sparkInst.setMatrixAt(sparkCount, this._pDummy.matrix);
+      sparkCount++;
+    }
+    this.sparkInst.count = sparkCount;
+    if (sparkCount > 0) {
+      this.sparkInst.instanceMatrix.needsUpdate = true;
     }
   }
 
-  private spawnParticle(kind: 'smoke' | 'spark', lx: number, ly: number, lz: number): void {
-    if (this.particles.length > 140) return;
+  private spawnSmoke(lx: number, ly: number, lz: number): void {
+    if (this.smokePool.length >= MAX_SMOKE) return;
+    const pos = this._pTmpB.set(lx, ly, lz);
+    this.root.localToWorld(pos);
+    this.smokePool.push({
+      pos: pos.clone(),
+      vel: new THREE.Vector3((Math.random() - 0.5) * 1.8, 0.65 + Math.random() * 1.1, (Math.random() - 0.5) * 1.8),
+      life: 0.55 + Math.random() * 0.28,
+      maxLife: 0.55 + Math.random() * 0.28,
+      size0: 0.95 + Math.random() * 0.4,
+    });
+    const last = this.smokePool[this.smokePool.length - 1];
+    last.maxLife = last.life;
+  }
 
-    const worldPos = new THREE.Vector3(lx, ly, lz);
-    this.root.localToWorld(worldPos);
-
-    const mesh = new THREE.Mesh(
-      kind === 'smoke' ? this.smokeGeo : this.sparkGeo,
-      kind === 'smoke' ? this.smokeMat : this.sparkMat
-    );
-    mesh.position.copy(worldPos);
-
-    const vel =
-      kind === 'smoke'
-        ? new THREE.Vector3((Math.random() - 0.5) * 1.8, 0.7 + Math.random() * 1.1, (Math.random() - 0.5) * 1.8)
-        : new THREE.Vector3((Math.random() - 0.5) * 7, 2.5 + Math.random() * 4.5, (Math.random() - 0.5) * 7);
-
-    const maxLife = kind === 'smoke' ? 0.55 + Math.random() * 0.25 : 0.28 + Math.random() * 0.16;
-    this.particleRoot.add(mesh);
-    this.particles.push({ mesh, vel, life: maxLife, maxLife, kind });
+  private spawnSpark(lx: number, ly: number, lz: number): void {
+    if (this.sparkPool.length >= MAX_SPARKS) return;
+    const pos = this._pTmpB.set(lx, ly, lz);
+    this.root.localToWorld(pos);
+    const maxLife = 0.26 + Math.random() * 0.16;
+    this.sparkPool.push({
+      pos: pos.clone(),
+      vel: new THREE.Vector3((Math.random() - 0.5) * 7.2, 2.5 + Math.random() * 4.5, (Math.random() - 0.5) * 7.2),
+      life: maxLife,
+      maxLife,
+      size0: 1,
+    });
   }
 }

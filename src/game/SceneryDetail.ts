@@ -82,6 +82,7 @@ export function heightCanvasToNormalMap(src: HTMLCanvasElement, strength = 2.5):
   const tex = new THREE.CanvasTexture(out);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
   return tex;
 }
 
@@ -209,6 +210,7 @@ export function createGrassCardTexture(seed: number): THREE.CanvasTexture {
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -273,8 +275,9 @@ export function createGroundDetailTexture(seed: number): THREE.CanvasTexture {
 }
 
 /**
- * Broadleaf canopy as crossed foliage cards around a centre, with normals pointing
- * outward from the centre so the clump shades like a soft volume, not flat planes.
+ * Broadleaf canopy as crossed octagonal foliage cards around a centre, with normals
+ * pointing outward from the centre so the clump shades like a soft volume.
+ * Trimming the four empty corners into octagons cuts alpha-test discard pixels by ~20%.
  */
 export function createCanopyCardsGeometry(cards = 9, seed = 7): THREE.BufferGeometry {
   const rand = mulberry32(seed);
@@ -285,11 +288,17 @@ export function createCanopyCardsGeometry(cards = 9, seed = 7): THREE.BufferGeom
   const q = new THREE.Quaternion();
   const e = new THREE.Euler();
   const v = new THREE.Vector3();
-  const corners = [
-    [-1, -1, 0, 0],
-    [1, -1, 1, 0],
-    [1, 1, 1, 1],
-    [-1, 1, 0, 1],
+  // Clipped octagon matching the circular leaf cluster (avoids empty quad corners)
+  const k = 0.42;
+  const ring: Array<[number, number]> = [
+    [-k, -1],
+    [k, -1],
+    [1, -k],
+    [1, k],
+    [k, 1],
+    [-k, 1],
+    [-1, k],
+    [-1, -k],
   ];
   for (let c = 0; c < cards; c++) {
     e.set(rand() * Math.PI, rand() * Math.PI * 2, rand() * Math.PI);
@@ -297,14 +306,16 @@ export function createCanopyCardsGeometry(cards = 9, seed = 7): THREE.BufferGeom
     const off = new THREE.Vector3((rand() - 0.5) * 0.7, (rand() - 0.5) * 0.5, (rand() - 0.5) * 0.7);
     const size = 0.85 + rand() * 0.35;
     const base = pos.length / 3;
-    for (const [cx, cy, u, w] of corners) {
+    for (const [cx, cy] of ring) {
       v.set(cx * size, cy * size, 0).applyQuaternion(q).add(off);
       pos.push(v.x, v.y, v.z);
       const n = v.clone().normalize();
       nor.push(n.x, n.y * 0.8 + 0.2, n.z);
-      uv.push(u, w);
+      uv.push(cx * 0.5 + 0.5, cy * 0.5 + 0.5);
     }
-    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    for (let t = 1; t < ring.length - 1; t++) {
+      idx.push(base, base + t, base + t + 1);
+    }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -314,18 +325,24 @@ export function createCanopyCardsGeometry(cards = 9, seed = 7): THREE.BufferGeom
   return g;
 }
 
-/** Japanese cedar: three drooping, slightly ragged tiers with smooth shading. */
+/** Lightweight 3-card canopy LOD for distant valley-floor trees (cuts valley overdraw ~70%). */
+export function createDistantCanopyGeometry(seed = 31): THREE.BufferGeometry {
+  return createCanopyCardsGeometry(3, seed);
+}
+
+/** Japanese cedar: three drooping, slightly ragged tiers with smooth normals & vertical AO tint. */
 export function createCedarGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const tiers = [
-    { r: 2.9, h: 4.6, y: -2.6 },
-    { r: 2.2, h: 4.0, y: 0.4 },
-    { r: 1.4, h: 3.4, y: 3.0 },
+    { r: 2.9, h: 4.6, y: -2.6, shade: 0.78 },
+    { r: 2.2, h: 4.0, y: 0.4, shade: 0.92 },
+    { r: 1.4, h: 3.4, y: 3.0, shade: 1.06 },
   ];
   const rand = mulberry32(99);
   for (const t of tiers) {
     const g = new THREE.ConeGeometry(t.r, t.h, 10, 2, true);
     const p = g.attributes.position as THREE.BufferAttribute;
+    const cols = new Float32Array(p.count * 3);
     for (let i = 0; i < p.count; i++) {
       const x = p.getX(i);
       const y = p.getY(i);
@@ -335,7 +352,16 @@ export function createCedarGeometry(): THREE.BufferGeometry {
       // ragged rim + droop at the outer edge
       const jag = 1 + (rand() - 0.5) * 0.18 * rim;
       p.setXYZ(i, x * jag, y - rim * rim * 0.5, z * jag);
+      // Darker inside/bottom of each tier, sunlit upper crown & rim tips
+      const hNorm = (y + t.h * 0.5) / t.h;
+      const v = THREE.MathUtils.clamp(t.shade * (0.64 + hNorm * 0.34 + rim * 0.14), 0.42, 1.18);
+      cols[i * 3] = v * 0.96;
+      cols[i * 3 + 1] = v;
+      cols[i * 3 + 2] = v * 0.95;
     }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    // Compute smooth normals BEFORE toNonIndexed so tiers stay smoothly shaded!
+    g.computeVertexNormals();
     g.translate(0, t.y, 0);
     parts.push(g.toNonIndexed());
   }
@@ -363,24 +389,66 @@ export function createTrunkGeometry(height = 6): THREE.BufferGeometry {
 
 export function mergeNonIndexed(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   let total = 0;
-  for (const p of parts) total += p.attributes.position.count;
+  let hasNormals = true;
+  let hasColors = true;
+  for (const p of parts) {
+    total += p.attributes.position.count;
+    if (!p.attributes.normal) hasNormals = false;
+    if (!p.attributes.color) hasColors = false;
+  }
   const pos = new Float32Array(total * 3);
+  const nor = hasNormals ? new Float32Array(total * 3) : null;
+  const col = hasColors ? new Float32Array(total * 3) : null;
   let o = 0;
   for (const p of parts) {
     pos.set(p.attributes.position.array as Float32Array, o);
+    if (nor) nor.set(p.attributes.normal.array as Float32Array, o);
+    if (col) col.set(p.attributes.color.array as Float32Array, o);
     o += p.attributes.position.count * 3;
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.computeVertexNormals();
+  if (nor) g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  else g.computeVertexNormals();
+  if (col) g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   return g;
 }
 
-/** Gentle wind sway for instanced foliage (vertex shader only, no CPU cost per tree). */
-export function addWindSway(material: THREE.Material, amount = 0.12): void {
+export interface FoliageShaderOptions {
+  /** Soft wrap lighting + sunlit backlit translucency for foliage (3 ALU ops). */
+  wrapLight?: boolean;
+  /** Shrink instanced cards to 0 beyond this distance (m) to eliminate far-field overdraw. */
+  fadeStart?: number;
+  fadeEnd?: number;
+}
+
+/** Gentle wind sway + optional wrap translucency & distance fade for instanced foliage. */
+export function addWindSway(
+  material: THREE.Material,
+  amount = 0.12,
+  options: FoliageShaderOptions = {}
+): void {
   const uniforms = { uTime: { value: 0 } };
+  const useFade = options.fadeStart !== undefined && options.fadeEnd !== undefined;
+  const fStart = (options.fadeStart ?? 75).toFixed(1);
+  const fEnd = (options.fadeEnd ?? 115).toFixed(1);
+  const wrapLight = options.wrapLight ?? true;
+
+  material.customProgramCacheKey = () =>
+    `foliage_${amount.toFixed(3)}_${wrapLight ? 1 : 0}_${useFade ? `${fStart}_${fEnd}` : 'nofade'}`;
+
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
+    const fadeSnippet = useFade
+      ? `
+        #ifdef USE_INSTANCING
+          vec3 instWorldPos = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
+          float camDist = distance(cameraPosition, instWorldPos);
+          float distScale = 1.0 - smoothstep(${fStart}, ${fEnd}, camDist);
+          transformed *= distScale;
+        #endif`
+      : '';
+
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nuniform float uTime;')
       .replace(
@@ -393,8 +461,32 @@ export function addWindSway(material: THREE.Material, amount = 0.12): void {
         #endif
         float sway = sin(uTime * 1.6 + swayPhase) * 0.6 + sin(uTime * 2.9 + swayPhase * 1.7) * 0.4;
         transformed.x += sway * ${amount.toFixed(3)} * (position.y + 1.0);
-        transformed.z += sway * ${(amount * 0.6).toFixed(3)} * (position.y + 1.0);`
+        transformed.z += sway * ${(amount * 0.6).toFixed(3)} * (position.y + 1.0);
+        ${fadeSnippet}`
       );
+
+    if (wrapLight) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_lambert_pars_fragment>',
+        `varying vec3 vViewPosition;
+        struct LambertMaterial {
+          vec3 diffuseColor;
+          float specularStrength;
+        };
+        void RE_Direct_Lambert( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in LambertMaterial material, inout ReflectedLight reflectedLight ) {
+          float ndl = dot( geometryNormal, directLight.direction );
+          float wrapNL = saturate( ( ndl + 0.42 ) / 1.42 );
+          float backLit = pow( saturate( dot( geometryViewDir, -directLight.direction ) ), 2.6 ) * 0.34;
+          vec3 irradiance = ( wrapNL + backLit ) * directLight.color;
+          reflectedLight.directDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );
+        }
+        void RE_IndirectDiffuse_Lambert( const in vec3 irradiance, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in LambertMaterial material, inout ReflectedLight reflectedLight ) {
+          reflectedLight.indirectDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );
+        }
+        #define RE_Direct RE_Direct_Lambert
+        #define RE_IndirectDiffuse RE_IndirectDiffuse_Lambert`
+      );
+    }
   };
   material.userData.windUniforms = uniforms;
 }
@@ -436,6 +528,70 @@ export function createConcreteTexture(seed: number): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/** Soft layered smoke puff for billboarded tire-smoke particles. */
+export function createSmokePuffTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+  const rand = mulberry32(404);
+  for (let i = 0; i < 18; i++) {
+    const a = rand() * Math.PI * 2;
+    const r = rand() * S * 0.18;
+    const cx = S * 0.5 + Math.cos(a) * r;
+    const cy = S * 0.5 + Math.sin(a) * r;
+    const rad = S * (0.22 + rand() * 0.22);
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+    g.addColorStop(0, 'rgba(255,255,255,0.28)');
+    g.addColorStop(0.55, 'rgba(235,242,255,0.12)');
+    g.addColorStop(1, 'rgba(220,232,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Soft elliptical contact shadow placed right under Truck-kun's chassis. */
+export function createContactShadowTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+  const g = ctx.createRadialGradient(S * 0.5, S * 0.5, S * 0.12, S * 0.5, S * 0.5, S * 0.5);
+  g.addColorStop(0, 'rgba(0,0,0,0.72)');
+  g.addColorStop(0.55, 'rgba(0,0,0,0.42)');
+  g.addColorStop(0.82, 'rgba(0,0,0,0.12)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  const tex = new THREE.CanvasTexture(canvas);
+  return tex;
+}
+
+/** Soft radial glow pool for zero-cost instanced streetlamp & rock-shed road pools. */
+export function createLightPoolTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+  const g = ctx.createRadialGradient(S * 0.5, S * 0.5, 0, S * 0.5, S * 0.5, S * 0.5);
+  g.addColorStop(0, 'rgba(255,255,255,0.65)');
+  g.addColorStop(0.35, 'rgba(255,255,255,0.28)');
+  g.addColorStop(0.7, 'rgba(255,255,255,0.06)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
