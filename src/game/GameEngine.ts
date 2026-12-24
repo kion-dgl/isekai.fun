@@ -47,18 +47,19 @@ interface StageLighting {
 // Same sky/fog palette as before, with a stronger key light (now casting shadows)
 // and a bit less flat fill so surfaces read with real form.
 const STAGE_LIGHTING: Record<StageConfig['theme'], StageLighting> = {
+  // Stage 1: bright, hazy daytime mountain pass.
   sunset: {
-    background: 0x526b9c,
-    fogColor: 0xc48b9f,
-    fogDensity: 0.0011,
-    sunColor: 0xffd9a8,
-    sunIntensity: 2.9,
-    hemiSky: 0xbcd8ff,
-    hemiGround: 0x6b5c4f,
-    hemiIntensity: 1.2,
-    rimColor: 0x88c4ff,
-    rimIntensity: 0.9,
-    exposure: 1.08,
+    background: 0xc9dbe8,
+    fogColor: 0xc3d2d6,
+    fogDensity: 0.0015,
+    sunColor: 0xfff3dc,
+    sunIntensity: 2.7,
+    hemiSky: 0xd6e8ff,
+    hemiGround: 0x4f5f3a,
+    hemiIntensity: 1.35,
+    rimColor: 0xcfe3ff,
+    rimIntensity: 0.5,
+    exposure: 1.05,
   },
   cyber_dusk: {
     background: 0x472870,
@@ -195,7 +196,7 @@ export class GameEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.scene = new THREE.Scene();
 
@@ -207,7 +208,6 @@ export class GameEngine {
 
     this.track = new TougeTrack(this.stageConfig);
     this.scene.add(this.track.group);
-    this.prepareShadows(this.track.group);
 
     this.truck = new TruckKun(this.scene);
     this.truck.root.traverse((o) => {
@@ -243,28 +243,21 @@ export class GameEngine {
 
     const sun = this.sunLight;
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -46;
-    sun.shadow.camera.right = 46;
-    sun.shadow.camera.top = 46;
-    sun.shadow.camera.bottom = -46;
+    // Only Truck-kun casts shadows (onto the road), so a small, cheap map is enough.
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.left = -18;
+    sun.shadow.camera.right = 18;
+    sun.shadow.camera.top = 18;
+    sun.shadow.camera.bottom = -18;
     sun.shadow.camera.near = 1;
     sun.shadow.camera.far = 700;
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.04;
-    sun.shadow.radius = 3;
     this.scene.add(sun);
     this.scene.add(sun.target);
 
     this.rimLight.position.set(-220, 140, -180);
     this.scene.add(this.rimLight);
-  }
-
-  private prepareShadows(group: THREE.Object3D): void {
-    group.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (m.isMesh) m.receiveShadow = true;
-    });
   }
 
   /** Keep the shadow frustum centred on Truck-kun. */
@@ -275,11 +268,11 @@ export class GameEngine {
     this.sunLight.target.updateMatrixWorld();
   }
 
-  private renderFrame(dt: number, speedKmh: number, danger: number, drifting: boolean): void {
+  private renderFrame(dt: number, speedKmh: number, drifting: boolean): void {
     this.updateSun();
     const speedNorm =
-      THREE.MathUtils.clamp((speedKmh - 80) / 110, 0, 1) * 0.55 + (drifting ? 0.05 : 0);
-    this.pipeline.render(dt, speedNorm, danger, this.camera);
+      THREE.MathUtils.clamp((speedKmh - 70) / 100, 0, 1) * 0.75 + (drifting ? 0.05 : 0);
+    this.pipeline.render(dt, speedNorm, this.scene, this.camera);
   }
 
   private bindEvents(): void {
@@ -393,7 +386,6 @@ export class GameEngine {
     this.scene.remove(this.track.group);
     this.track = new TougeTrack(this.stageConfig);
     this.scene.add(this.track.group);
-    this.prepareShadows(this.track.group);
 
     this.physics.setTrack(this.track, carrySpeedMs);
     this.truck.clearTireStreaks();
@@ -545,7 +537,7 @@ export class GameEngine {
         st.position.z + Math.cos(yaw) * 6
       );
       this.truck.updateVisuals(rawDt, 0, 0, 0, false, false, false, false);
-      this.renderFrame(rawDt, 0, 0, false);
+      this.renderFrame(rawDt, 0, false);
       return;
     }
 
@@ -806,7 +798,6 @@ export class GameEngine {
     this.renderFrame(
       rawDt,
       Math.abs(latestSt.speedMs) * 3.6,
-      latestSt.isCliffDanger ? 1 : 0,
       latestSt.isDrifting
     );
   };
