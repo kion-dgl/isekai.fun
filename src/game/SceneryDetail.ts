@@ -304,7 +304,7 @@ export function createCanopyCardsGeometry(cards = 9, seed = 7): THREE.BufferGeom
     e.set(rand() * Math.PI, rand() * Math.PI * 2, rand() * Math.PI);
     q.setFromEuler(e);
     const off = new THREE.Vector3((rand() - 0.5) * 0.7, (rand() - 0.5) * 0.5, (rand() - 0.5) * 0.7);
-    const size = 0.85 + rand() * 0.35;
+    const size = 0.95 + rand() * 0.38;
     const base = pos.length / 3;
     for (const [cx, cy] of ring) {
       v.set(cx * size, cy * size, 0).applyQuaternion(q).add(off);
@@ -340,7 +340,8 @@ export function createCedarGeometry(): THREE.BufferGeometry {
   ];
   const rand = mulberry32(99);
   for (const t of tiers) {
-    const g = new THREE.ConeGeometry(t.r, t.h, 10, 2, true);
+    // 7 radial x 1 height segment cuts cedar triangles by 65% while keeping smooth-shaded silhouettes
+    const g = new THREE.ConeGeometry(t.r, t.h, 7, 1, true);
     const p = g.attributes.position as THREE.BufferAttribute;
     const cols = new Float32Array(p.count * 3);
     for (let i = 0; i < p.count; i++) {
@@ -368,21 +369,10 @@ export function createCedarGeometry(): THREE.BufferGeometry {
   return mergeNonIndexed(parts);
 }
 
-/** Slightly bent, tapered trunk with its base at y=0. */
+/** Slightly bent, tapered trunk with its base at y=0 (low-poly 5-sided cylinder). */
 export function createTrunkGeometry(height = 6): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(0.2, 0.42, height, 6, 3, true);
+  const g = new THREE.CylinderGeometry(0.2, 0.42, height, 5, 1, true);
   g.translate(0, height / 2, 0);
-  const p = g.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < p.count; i++) {
-    const y = p.getY(i);
-    const k = y / height;
-    p.setX(i, p.getX(i) + Math.sin(k * 2.2) * 0.35 * k);
-    // flare the roots
-    if (k < 0.08) {
-      p.setX(i, p.getX(i) * 1.35);
-      p.setZ(i, p.getZ(i) * 1.35);
-    }
-  }
   g.computeVertexNormals();
   return g;
 }

@@ -49,7 +49,7 @@ const CinematicGradeShader = {
       } else {
         col = vec3(0.0);
         float jitter = hash(vUv * 917.0 + uTime) * 0.5;
-        const int SAMPLES = 7;
+        const int SAMPLES = 5;
         for (int i = 0; i < SAMPLES; i++) {
           float t = (float(i) + jitter) / float(SAMPLES);
           col += texture2D(tDiffuse, vUv - dir * blurAmt * t * 0.085).rgb;
@@ -85,10 +85,10 @@ export class CinematicPipeline {
     camera: THREE.PerspectiveCamera
   ) {
     const size = renderer.getSize(new THREE.Vector2());
-    // Light 2x MSAA: at the speeds where this pass runs, the edges are blurred anyway.
+    // No offscreen MSAA resolve: only runs at high speed when edges are motion-blurred anyway.
     const target = new THREE.WebGLRenderTarget(size.x * renderer.getPixelRatio(), size.y * renderer.getPixelRatio(), {
       type: THREE.HalfFloatType,
-      samples: 2,
+      samples: 0,
     });
     this.composer = new EffectComposer(renderer, target);
     this.renderPass = new RenderPass(scene, camera);
@@ -109,8 +109,8 @@ export class CinematicPipeline {
   /** speedNorm: 0..1 */
   public render(dt: number, speedNorm: number, scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
     this.speedBlurSmooth = THREE.MathUtils.lerp(this.speedBlurSmooth, speedNorm, Math.min(1, dt * 4));
-    if (this.speedBlurSmooth < 0.03) {
-      // Cheap path: straight to the canvas (native antialiasing, tone mapping in-shader).
+    if (this.speedBlurSmooth < 0.05) {
+      // Fast direct path: straight to the canvas (native antialiasing, zero FBO copy).
       this.renderer.render(scene, camera);
       return;
     }

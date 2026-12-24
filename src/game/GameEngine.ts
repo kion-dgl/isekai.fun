@@ -134,13 +134,13 @@ export class GameEngine {
   private readonly hemiLight = new THREE.HemisphereLight(0xbcd8ff, 0x6b5c4f, 1.2);
   private readonly rimLight = new THREE.DirectionalLight(0x88c4ff, 0.9);
   private pmrem: THREE.PMREMGenerator | null = null;
-  // Dynamic resolution: keeps the framerate up on weaker GPUs by lowering render scale.
-  private readonly maxPixelRatio = Math.min(window.devicePixelRatio, 2);
-  private pixelRatio = Math.min(window.devicePixelRatio, 2);
+  // Dynamic resolution: cap at 1.5x on HiDPI (cuts Retina fillrate 44% while staying crisp).
+  private readonly maxPixelRatio = Math.min(window.devicePixelRatio, 1.5);
+  private pixelRatio = Math.min(window.devicePixelRatio, 1.5);
   private frameMsAvg = 16.7;
   private lastResChange = 0;
   private fastSince = 0;
-  private ceilingRatio = Math.min(window.devicePixelRatio, 2);
+  private ceilingRatio = Math.min(window.devicePixelRatio, 1.5);
   private ceilingUntil = 0;
   private envTarget: THREE.WebGLRenderTarget | null = null;
   private readonly speedlinesCtx: CanvasRenderingContext2D;
@@ -205,7 +205,7 @@ export class GameEngine {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
@@ -214,7 +214,7 @@ export class GameEngine {
 
     this.scene = new THREE.Scene();
 
-    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.25, 1400);
+    this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.25, 1100);
 
     this.setupLighting();
     this.pipeline = new CinematicPipeline(this.renderer, this.scene, this.camera);
@@ -238,6 +238,17 @@ export class GameEngine {
     this.syncTruckTransform();
     this.resize();
     this.bindEvents();
+
+    // Lightweight read-only perf diagnostics hook
+    (window as unknown as Record<string, unknown>).__isekaiPerf = () => ({
+      fps: Number((1000 / Math.max(1, this.frameMsAvg)).toFixed(1)),
+      frameMs: Number(this.frameMsAvg.toFixed(2)),
+      pixelRatio: Number(this.pixelRatio.toFixed(2)),
+      calls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
+    });
 
     requestAnimationFrame(this.loop);
   }
@@ -329,8 +340,9 @@ export class GameEngine {
 
   private renderFrame(dt: number, speedKmh: number, drifting: boolean): void {
     this.updateSun();
+    this.track.updateVisibility(this.camera.position);
     const speedNorm =
-      THREE.MathUtils.clamp((speedKmh - 70) / 100, 0, 1) * 0.75 + (drifting ? 0.05 : 0);
+      THREE.MathUtils.clamp((speedKmh - 92) / 85, 0, 1) * 0.72 + (drifting && speedKmh > 80 ? 0.06 : 0);
     this.pipeline.render(dt, speedNorm, this.scene, this.camera);
   }
 

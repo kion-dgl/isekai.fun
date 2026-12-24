@@ -703,14 +703,23 @@ export class TruckKun {
   }
 
   private buildHeadlights(): void {
-    // One bright SpotLight casting forward onto the touge road
-    const headlight = new THREE.SpotLight(0xfff4d6, 95, 78, Math.PI * 0.29, 0.55, 1.35);
-    headlight.position.set(0, 1.25, 2.05);
-    const target = new THREE.Object3D();
-    target.position.set(0, -0.5, 26);
-    this.bodyTiltGroup.add(target);
-    headlight.target = target;
-    this.bodyTiltGroup.add(headlight);
+    // Zero-cost projected road headlight pool (replaces per-pixel SpotLight across entire scene!)
+    const roadBeam = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.6, 24),
+      new THREE.MeshBasicMaterial({
+        map: createLightPoolTexture(),
+        color: 0xfff1cc,
+        transparent: true,
+        opacity: 0.22,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      })
+    );
+    roadBeam.rotation.x = -Math.PI / 2;
+    roadBeam.position.set(0, 0.08, 13.5);
+    this.root.add(roadBeam);
 
     // Subtle volumetric headlight beam cones for anime night atmosphere
     const coneMat = new THREE.MeshBasicMaterial({
@@ -720,7 +729,7 @@ export class TruckKun {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const coneGeo = new THREE.ConeGeometry(2.1, 14, 12, 1, true);
+    const coneGeo = new THREE.ConeGeometry(2.1, 14, 10, 1, true);
     for (const side of [-1, 1]) {
       const cone = new THREE.Mesh(coneGeo, coneMat);
       cone.rotation.x = -Math.PI / 2;

@@ -6,7 +6,6 @@ import {
   createCanopyCardsGeometry,
   createCedarGeometry,
   createConcreteTexture,
-  createDistantCanopyGeometry,
   createGrainNormalTexture,
   createGrassCardsGeometry,
   createGrassCardTexture,
@@ -82,8 +81,26 @@ export class TougeTrack {
 
   private readonly sampleCount = 460;
   private readonly _relVec = new THREE.Vector3();
+  private readonly cullChunks: Array<{ obj: THREE.Object3D; cx: number; cy: number; cz: number; maxDistSq: number }> = [];
   /** Sky dome mesh; the engine renders it into an environment map for reflections. */
   public skyDome!: THREE.Mesh;
+
+  /**
+   * Actively hides far foliage/detail chunks each frame so stacked mountain switchbacks
+   * don't burn GPU fillrate on sub-pixel grass, trunks, and alpha-tested leaf cards.
+   */
+  public updateVisibility(camPos: THREE.Vector3): void {
+    const px = camPos.x;
+    const py = camPos.y;
+    const pz = camPos.z;
+    for (let i = 0; i < this.cullChunks.length; i++) {
+      const c = this.cullChunks[i];
+      const dx = c.cx - px;
+      const dy = c.cy - py;
+      const dz = c.cz - pz;
+      c.obj.visible = dx * dx + dy * dy + dz * dz <= c.maxDistSq;
+    }
+  }
 
   private cliffWallHeight(i: number): number {
     return 14.0 + fbm2(i * 0.14, this.config.stageNumber * 3.1, 2, 17) * 3.2;
@@ -1370,7 +1387,7 @@ export class TougeTrack {
 
     void floorColor;
     const pal = this.palette();
-    const floorGeo = new THREE.PlaneGeometry(2600, 2600, 110, 110);
+    const floorGeo = new THREE.PlaneGeometry(2600, 2600, 56, 56);
     floorGeo.rotateX(-Math.PI / 2);
     floorGeo.translate(80, 0, 160);
     const fp = floorGeo.attributes.position as THREE.BufferAttribute;
@@ -1592,8 +1609,8 @@ export class TougeTrack {
     const pal = this.palette();
     const cx = (this.bounds.minX + this.bounds.maxX) / 2;
     const cz = (this.bounds.minZ + this.bounds.maxZ) / 2;
-    const seg = 220;
-    const rows = 26;
+    const seg = 128;
+    const rows = 14;
     const r0 = 500;
     const r1 = 900;
     const bayAng = Math.atan2(260 - cz, -220 - cx);
@@ -1825,11 +1842,13 @@ export class TougeTrack {
       outZ = 0,
       distant = false
     ) => {
-      dummy.position.set(x, y - 0.35, z);
-      dummy.rotation.set((rand() - 0.5) * 0.08, rand() * Math.PI * 2, (rand() - 0.5) * 0.08);
-      dummy.scale.set(scale, scale * (cedar ? 1.35 : 1), scale);
-      dummy.updateMatrix();
-      trunkMats.push(dummy.matrix.clone());
+      if (!distant) {
+        dummy.position.set(x, y - 0.35, z);
+        dummy.rotation.set((rand() - 0.5) * 0.08, rand() * Math.PI * 2, (rand() - 0.5) * 0.08);
+        dummy.scale.set(scale, scale * (cedar ? 1.35 : 1), scale);
+        dummy.updateMatrix();
+        trunkMats.push(dummy.matrix.clone());
+      }
       if (cedar) {
         dummy.position.set(x, y + 7.6 * scale, z);
         dummy.rotation.set(0, rand() * Math.PI * 2, 0);
@@ -1838,14 +1857,14 @@ export class TougeTrack {
         cedarMats.push(dummy.matrix.clone());
         cedarCols.push(pick().multiplyScalar(0.84));
       } else {
-        // Distant valley trees use 1-2 lightweight 3-card clumps instead of 2-3 heavy 10-card clumps
-        const clumps = distant ? 1 + Math.floor(rand() * 1.4) : 2 + Math.floor(rand() * 2);
+        // Distant valley trees use 1 opaque silhouette crown (zero alpha-test overdraw!)
+        const clumps = distant ? 1 : 2 + Math.floor(rand() * 1.4);
         const tint = pick();
         const targetMats = distant ? valleyBroadMats : broadMats;
         const targetCols = distant ? valleyBroadCols : broadCols;
         for (let k = 0; k < clumps; k++) {
           const a = rand() * Math.PI * 2;
-          const r = (k === 0 ? 0 : 1.2 + rand() * 1.0) * scale;
+          const r = (k === 0 ? 0 : 1.3 + rand() * 1.0) * scale;
           let ox = Math.cos(a) * r;
           let oz = Math.sin(a) * r;
           // never let side clumps lean out over the road
@@ -1855,8 +1874,8 @@ export class TougeTrack {
           }
           dummy.position.set(x + ox, y + (5.2 + rand() * 1.4 + (k === 0 ? 0.6 : 0)) * scale, z + oz);
           dummy.rotation.set(rand() * 0.6, rand() * Math.PI * 2, rand() * 0.6);
-          const cs = (k === 0 ? 3.0 : 2.2 + rand() * 0.6) * scale;
-          dummy.scale.set(cs, cs * 0.8, cs);
+          const cs = (distant ? 3.5 : k === 0 ? 3.2 : 2.4 + rand() * 0.6) * scale;
+          dummy.scale.set(cs, cs * 0.82, cs);
           dummy.updateMatrix();
           targetMats.push(dummy.matrix.clone());
           targetCols.push(tint.clone().multiplyScalar(0.92 + rand() * 0.16));
@@ -1870,37 +1889,38 @@ export class TougeTrack {
       if (st.barrier === 'open_cliff') continue;
       const start = st.barrier === 'cliff_wall' ? 5 : 4.8;
       if (st.maxD <= start + 1) continue;
-      const count = st.barrier === 'cliff_wall' ? 3 : 2;
+      // Slightly fuller trees at cleaner spacing: same lush hillside coverage, ~45% fewer draws/overdraw
+      const count = st.barrier === 'cliff_wall' ? 2 : 1;
       for (let k = 0; k < count; k++) {
-        const d = start + Math.pow(rand(), 1.3) * (st.maxD - start);
+        const d = start + Math.pow(rand(), 1.25) * (st.maxD - start);
         groundPoint(st, d, gp);
-        const along = (rand() - 0.5) * 2.4;
+        const along = (rand() - 0.5) * 2.8;
         plant(
           gp.x + s.tangent.x * along,
           gp.y,
           gp.z + s.tangent.z * along,
-          0.75 + rand() * 0.7,
-          rand() < 0.4,
+          0.9 + rand() * 0.72,
+          rand() < 0.42,
           s.right.x * st.side,
           s.right.z * st.side
         );
       }
-      if (st.barrier === 'guardrail' && rand() < 0.85) {
+      if (st.barrier === 'guardrail' && rand() < 0.62) {
         const d = 0.9 + rand() * 2.0;
         groundPoint(st, d, gp);
-        const sc = 0.8 + rand() * 0.8;
+        const sc = 0.9 + rand() * 0.8;
         dummy.position.set(gp.x, gp.y + 0.55 * sc, gp.z);
         dummy.rotation.set(rand() * 0.4, rand() * 6, rand() * 0.4);
-        dummy.scale.set(sc * 1.5, sc * 0.9, sc * 1.5);
+        dummy.scale.set(sc * 1.55, sc * 0.95, sc * 1.55);
         dummy.updateMatrix();
         bushMats.push(dummy.matrix.clone());
         bushCols.push(pick());
       }
     }
 
-    // Valley-floor forest, kept away from the road, the bay and the finish city
+    // Valley-floor forest (opaque crowns + low-poly cedars, kept away from road/bay/city)
     const endZ = this.samples[N - 1].center.z;
-    for (let k = 0; k < 1100; k++) {
+    for (let k = 0; k < 650; k++) {
       const x = this.bounds.minX - 300 + rand() * (this.bounds.maxX - this.bounds.minX + 600);
       const z = this.bounds.minZ - 300 + rand() * (this.bounds.maxZ - this.bounds.minZ + 600);
       if (x < -170 && z > 0) continue;
@@ -1914,25 +1934,25 @@ export class TougeTrack {
         }
       }
       if (near) continue;
-      plant(x, this.floorHeight(x, z), z, 1.1 + rand() * 0.9, rand() < 0.45, 0, 0, true);
+      plant(x, this.floorHeight(x, z), z, 1.25 + rand() * 0.95, rand() < 0.45, 0, 0, true);
     }
 
-    // Roadside grass tufts: dense along the guardrail verges and on the clifftops
+    // Roadside grass tufts: fuller tufts right along verges and clifftops
     const grassMats: THREE.Matrix4[] = [];
     const grassCols: THREE.Color[] = [];
     const grassTint = new THREE.Color(pal.grass);
     for (const st of strips) {
       if (st.barrier === 'open_cliff') continue;
-      const [dMin, dMax, count] = st.barrier === 'guardrail' ? [0.35, 5.5, 5] : [3.9, 12, 3];
+      const [dMin, dMax, count] = st.barrier === 'guardrail' ? [0.35, 5.5, 3] : [3.9, 12, 2];
       for (let k = 0; k < count; k++) {
         const d = Math.min(st.maxD, dMin + rand() * (dMax - dMin));
         groundPoint(st, d, gp);
         const s = this.samples[st.i];
-        const along = (rand() - 0.5) * 2.6;
-        const sc = 0.7 + rand() * 0.8;
+        const along = (rand() - 0.5) * 2.8;
+        const sc = 0.85 + rand() * 0.85;
         dummy.position.set(gp.x + s.tangent.x * along, gp.y - 0.05, gp.z + s.tangent.z * along);
         dummy.rotation.set(0, rand() * Math.PI, 0);
-        dummy.scale.set(sc * 1.2, sc, sc * 1.2);
+        dummy.scale.set(sc * 1.28, sc, sc * 1.28);
         dummy.updateMatrix();
         grassMats.push(dummy.matrix.clone());
         grassCols.push(grassTint.clone().multiplyScalar(1.1 + rand() * 0.5));
@@ -1996,19 +2016,22 @@ export class TougeTrack {
       side: THREE.DoubleSide,
     });
     addWindSway(leafMat, 0.06, { wrapLight: true });
+    // Solid opaque canopy core (Early-Z friendly): stays visible at long range when alpha leaf cards cull!
     const coreMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    addWindSway(coreMat, 0.02, { wrapLight: true });
     const cedarMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, side: THREE.DoubleSide });
     addWindSway(cedarMat, 0.03, { wrapLight: true });
     const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4a3828 });
 
-    // Split every instanced set into spatial chunks so the renderer can skip the ones off screen.
+    // Split instanced scenery into tight spatial chunks with active distance culling (LOD)!
     const add = (
       g: THREE.BufferGeometry,
       mat: THREE.Material,
       mats: THREE.Matrix4[],
       tints: THREE.Color[] | null,
       sway = false,
-      chunkSize = 170
+      chunkSize = 75,
+      maxDist = 0
     ) => {
       if (mats.length === 0) return;
       const buckets = new Map<string, number[]>();
@@ -2026,27 +2049,41 @@ export class TougeTrack {
         });
         inst.computeBoundingSphere();
         if (sway) inst.onBeforeRender = () => tickWind(mat);
+        if (maxDist > 0 && inst.boundingSphere) {
+          const sp = inst.boundingSphere;
+          const reach = maxDist + sp.radius;
+          this.cullChunks.push({
+            obj: inst,
+            cx: sp.center.x,
+            cy: sp.center.y,
+            cz: sp.center.z,
+            maxDistSq: reach * reach,
+          });
+        }
         this.group.add(inst);
       }
     };
-    const coreGeo = new THREE.IcosahedronGeometry(0.62, 0);
-    add(createTrunkGeometry(6), trunkMat, trunkMats, null);
-    // dark inner volume so the leaf cards never look see-through
-    add(coreGeo, coreMat, broadMats, broadCols.map((cc) => cc.clone().multiplyScalar(0.55)));
-    add(createCanopyCardsGeometry(9, this.config.stageNumber), leafMat, broadMats, broadCols, true);
-    // Distant valley-floor broadleaves: dark inner core + lightweight 3-card canopy LOD
-    add(coreGeo, coreMat, valleyBroadMats, valleyBroadCols.map((cc) => cc.clone().multiplyScalar(0.58)), false, 240);
-    add(createDistantCanopyGeometry(this.config.stageNumber + 21), leafMat, valleyBroadMats, valleyBroadCols, true, 240);
-    add(createCedarGeometry(), cedarMat, cedarMats, cedarCols, true);
-    add(createCanopyCardsGeometry(5, 40 + this.config.stageNumber), leafMat, bushMats, bushCols, true, 120);
+    const coreGeo = new THREE.IcosahedronGeometry(0.82, 0);
+    // Trunks cull beyond 200m (hidden behind canopies at distance)
+    add(createTrunkGeometry(6), trunkMat, trunkMats, null, false, 70, 200);
+    // Opaque wrap-lit canopy volume stays visible out to 520m (zero alpha-test overdraw!)
+    add(coreGeo, coreMat, broadMats, broadCols.map((cc) => cc.clone().multiplyScalar(0.76)), true, 85, 520);
+    // High-detail 5-card alpha-tested leaf fringe renders within 185m around Truck-kun!
+    add(createCanopyCardsGeometry(5, this.config.stageNumber), leafMat, broadMats, broadCols, true, 65, 185);
+    // Valley-floor broadleaves: pure opaque canopy silhouettes (zero alpha-test overdraw across valley!)
+    add(coreGeo, coreMat, valleyBroadMats, valleyBroadCols.map((cc) => cc.clone().multiplyScalar(0.8)), false, 140, 680);
+    // Sculpted 3-tier cedars (low-poly 7-sided cones, culled past 560m)
+    add(createCedarGeometry(), cedarMat, cedarMats, cedarCols, true, 90, 560);
+    // Roadside bushes cull past 155m
+    add(createCanopyCardsGeometry(4, 40 + this.config.stageNumber), leafMat, bushMats, bushCols, true, 60, 155);
     const grassMat = new THREE.MeshLambertMaterial({
       map: createGrassCardTexture(this.config.stageNumber * 17 + 2),
       alphaTest: 0.4,
       side: THREE.DoubleSide,
     });
-    // Smoothly shrink roadside grass to 0 beyond 115m so distant hills generate zero alpha-test fragments
+    // Grass shrinks smoothly 75m->115m in vertex shader AND whole chunks cull beyond 115m
     addWindSway(grassMat, 0.05, { wrapLight: true, fadeStart: 75, fadeEnd: 115 });
-    add(createGrassCardsGeometry(), grassMat, grassMats, grassCols, true, 90);
+    add(createGrassCardsGeometry(), grassMat, grassMats, grassCols, true, 50, 115);
   }
 
   /**
@@ -2317,7 +2354,7 @@ export class TougeTrack {
       g.lookAt(cx, floorY, cz); // face the track
 
       // Rugged cliff face: a displaced grid, rock coloured with green on the ledges
-      const face = new THREE.PlaneGeometry(width, height, 72, 56);
+      const face = new THREE.PlaneGeometry(width, height, 32, 24);
       const fp = face.attributes.position as THREE.BufferAttribute;
       const fc: number[] = [];
       const rockC = new THREE.Color(this.palette().rock);

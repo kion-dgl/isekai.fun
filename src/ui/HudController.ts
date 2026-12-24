@@ -89,6 +89,15 @@ export class HudController {
   private readonly rosterPoolMetaEl = document.getElementById('roster-pool-meta')!;
   private readonly minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
   private readonly minimapCtx = this.minimapCanvas.getContext('2d')!;
+  private minimapStaticCanvas: HTMLCanvasElement | null = null;
+  private minimapCachedStage = -1;
+  private minimapTransform = { scale: 1, offsetX: 0, offsetZ: 0 };
+  private lastHudUpdateMs = 0;
+  private lastStageLabel = '';
+  private lastSectorName = '';
+  private lastGear = -1;
+  private lastScoreText = '';
+  private lastIsekaiCount = -1;
 
   private readonly menuLbWrap = document.getElementById('menu-leaderboard')!;
   private readonly menuLbTitle = document.getElementById('menu-leaderboard-title')!;
@@ -895,10 +904,43 @@ export class HudController {
   }
 
   public onTelemetry(snap: TelemetrySnapshot): void {
-    this.scoreEl.textContent = snap.score.toLocaleString();
-    this.isekaiCountEl.textContent = `${snap.isekaiCount} MOOT${snap.isekaiCount === 1 ? '' : 'S'} ISEKAI'D`;
-    this.stagePillEl.textContent = `${snap.stageLabel} (${snap.stageNumber}/4)`;
-    this.sectorLabelEl.textContent = snap.sectorName;
+    if (this.toastTimer > 0) {
+      this.toastTimer -= 1 / 60;
+      if (this.toastTimer <= 0) {
+        this.toastEl.classList.add('hidden');
+      }
+    }
+
+    if (this.stageBannerTimer > 0) {
+      this.stageBannerTimer -= 1 / 60;
+      if (this.stageBannerTimer <= 0) {
+        this.stageBannerEl.classList.add('hidden');
+      }
+    }
+
+    // Throttle DOM + 2D minimap writes to ~20 Hz (50ms) to avoid 60Hz layout/paint overhead
+    const now = performance.now();
+    if (now - this.lastHudUpdateMs < 50) return;
+    this.lastHudUpdateMs = now;
+
+    const scoreText = snap.score.toLocaleString();
+    if (scoreText !== this.lastScoreText) {
+      this.scoreEl.textContent = scoreText;
+      this.lastScoreText = scoreText;
+    }
+    if (snap.isekaiCount !== this.lastIsekaiCount) {
+      this.isekaiCountEl.textContent = `${snap.isekaiCount} MOOT${snap.isekaiCount === 1 ? '' : 'S'} ISEKAI'D`;
+      this.lastIsekaiCount = snap.isekaiCount;
+    }
+    const stageStr = `${snap.stageLabel} (${snap.stageNumber}/4)`;
+    if (stageStr !== this.lastStageLabel) {
+      this.stagePillEl.textContent = stageStr;
+      this.lastStageLabel = stageStr;
+    }
+    if (snap.sectorName !== this.lastSectorName) {
+      this.sectorLabelEl.textContent = snap.sectorName;
+      this.lastSectorName = snap.sectorName;
+    }
     this.timerEl.textContent = snap.mode === 'downhill' ? snap.timeRemaining.toFixed(1) : '∞';
     this.timerEl.style.color = snap.mode === 'downhill' && snap.timeRemaining < 10 ? '#ff2a55' : '#ffffff';
 
@@ -922,27 +964,16 @@ export class HudController {
     }
 
     this.speedEl.textContent = String(snap.speedKmh);
-    this.gearEl.textContent = String(snap.gear);
+    if (snap.gear !== this.lastGear) {
+      this.gearEl.textContent = String(snap.gear);
+      this.lastGear = snap.gear;
+    }
     this.rpmBarEl.style.width = `${Math.round(snap.rpmNorm * 100)}%`;
     this.rpmBarEl.style.background =
       snap.rpmNorm > 0.85
         ? 'linear-gradient(90deg, #ffb800, #ff2a55)'
         : 'linear-gradient(90deg, #00e5ff, #ff2a85)';
     this.driftAngleEl.textContent = `${snap.slipAngleDeg}°`;
-
-    if (this.toastTimer > 0) {
-      this.toastTimer -= 1 / 60;
-      if (this.toastTimer <= 0) {
-        this.toastEl.classList.add('hidden');
-      }
-    }
-
-    if (this.stageBannerTimer > 0) {
-      this.stageBannerTimer -= 1 / 60;
-      if (this.stageBannerTimer <= 0) {
-        this.stageBannerEl.classList.add('hidden');
-      }
-    }
 
     this.drawMinimap(snap);
   }
@@ -1330,11 +1361,15 @@ export class HudController {
     this.renderLeaderboard();
   }
 
-  private drawMinimap(snap: TelemetrySnapshot): void {
-    const ctx = this.minimapCtx;
-    const w = this.minimapCanvas.width;
-    const h = this.minimapCanvas.height;
-    ctx.clearRect(0, 0, w, h);
+  private ensureMinimapBase(stageNumber: number, w: number, h: number): void {
+    if (this.minimapStaticCanvas && this.minimapCachedStage === stageNumber && this.minimapStaticCanvas.width === w && this.minimapStaticCanvas.height === h) {
+      return;
+    }
+    const off = this.minimapStaticCanvas ?? document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    const octx = off.getContext('2d')!;
+    octx.clearRect(0, 0, w, h);
 
     const b = this.engine.track.bounds;
     const pad = 16;
@@ -1343,26 +1378,45 @@ export class HudController {
     const scale = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanZ);
     const offsetX = (w - spanX * scale) * 0.5 - b.minX * scale;
     const offsetZ = (h - spanZ * scale) * 0.5 - b.minZ * scale;
-
-    const toX = (x: number) => x * scale + offsetX;
-    const toY = (z: number) => z * scale + offsetZ;
+    this.minimapTransform = { scale, offsetX, offsetZ };
 
     const samples = this.engine.track.samples;
-    ctx.beginPath();
+    octx.beginPath();
     for (let i = 0; i < samples.length; i += 2) {
       const c = samples[i].center;
-      if (i === 0) ctx.moveTo(toX(c.x), toY(c.z));
-      else ctx.lineTo(toX(c.x), toY(c.z));
+      const x = c.x * scale + offsetX;
+      const y = c.z * scale + offsetZ;
+      if (i === 0) octx.moveTo(x, y);
+      else octx.lineTo(x, y);
     }
-    ctx.strokeStyle = 'rgba(0, 229, 255, 0.6)';
-    ctx.lineWidth = 4;
-    ctx.stroke();
+    octx.strokeStyle = 'rgba(0, 229, 255, 0.6)';
+    octx.lineWidth = 4;
+    octx.stroke();
 
     const end = samples[samples.length - 1].center;
-    ctx.fillStyle = '#ff2a85';
-    ctx.beginPath();
-    ctx.arc(toX(end.x), toY(end.z), 4.5, 0, Math.PI * 2);
-    ctx.fill();
+    octx.fillStyle = '#ff2a85';
+    octx.beginPath();
+    octx.arc(end.x * scale + offsetX, end.z * scale + offsetZ, 4.5, 0, Math.PI * 2);
+    octx.fill();
+
+    this.minimapStaticCanvas = off;
+    this.minimapCachedStage = stageNumber;
+  }
+
+  private drawMinimap(snap: TelemetrySnapshot): void {
+    const ctx = this.minimapCtx;
+    const w = this.minimapCanvas.width;
+    const h = this.minimapCanvas.height;
+    this.ensureMinimapBase(snap.stageNumber, w, h);
+
+    ctx.clearRect(0, 0, w, h);
+    if (this.minimapStaticCanvas) {
+      ctx.drawImage(this.minimapStaticCanvas, 0, 0);
+    }
+
+    const { scale, offsetX, offsetZ } = this.minimapTransform;
+    const toX = (x: number) => x * scale + offsetX;
+    const toY = (z: number) => z * scale + offsetZ;
 
     for (const m of this.engine.moots.getActiveMootPositions()) {
       ctx.fillStyle = m.color;
