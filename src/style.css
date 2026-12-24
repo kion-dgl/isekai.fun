@@ -45,6 +45,15 @@ body,
   z-index: 2;
 }
 
+/* Soft lens vignette over the 3D view (free on the GPU compared with a shader pass) */
+#lens-vignette {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 46%, rgba(0, 0, 0, 0) 58%, rgba(0, 0, 0, 0.28) 100%);
+}
+
 .hidden {
   display: none !important;
 }

@@ -133,6 +133,8 @@ export class GameEngine {
   private readonly sunLight = new THREE.DirectionalLight(0xffd9a8, 2.9);
   private readonly hemiLight = new THREE.HemisphereLight(0xbcd8ff, 0x6b5c4f, 1.2);
   private readonly rimLight = new THREE.DirectionalLight(0x88c4ff, 0.9);
+  private pmrem: THREE.PMREMGenerator | null = null;
+  private envTarget: THREE.WebGLRenderTarget | null = null;
   private readonly speedlinesCtx: CanvasRenderingContext2D;
 
   private keys = new Set<string>();
@@ -208,6 +210,7 @@ export class GameEngine {
 
     this.track = new TougeTrack(this.stageConfig);
     this.scene.add(this.track.group);
+    this.updateEnvironment();
 
     this.truck = new TruckKun(this.scene);
     this.truck.root.traverse((o) => {
@@ -258,6 +261,28 @@ export class GameEngine {
 
     this.rimLight.position.set(-220, 140, -180);
     this.scene.add(this.rimLight);
+  }
+
+  /**
+   * Reflections: render the stage's sky into a prefiltered environment map once per
+   * stage, so metal guardrails, the road sheen and the truck pick up the sky colour.
+   */
+  private updateEnvironment(): void {
+    if (!this.pmrem) this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envScene = new THREE.Scene();
+    envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), this.track.skyDome.material));
+    const ground = new THREE.Mesh(
+      new THREE.CircleGeometry(48, 24),
+      new THREE.MeshBasicMaterial({ color: 0x3b4a34 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -6;
+    envScene.add(ground);
+    const target = this.pmrem.fromScene(envScene, 0.02, 0.1, 120);
+    this.envTarget?.dispose();
+    this.envTarget = target;
+    this.scene.environment = target.texture;
+    this.scene.environmentIntensity = 0.55;
   }
 
   /** Keep the shadow frustum centred on Truck-kun. */
@@ -386,6 +411,7 @@ export class GameEngine {
     this.scene.remove(this.track.group);
     this.track = new TougeTrack(this.stageConfig);
     this.scene.add(this.track.group);
+    this.updateEnvironment();
 
     this.physics.setTrack(this.track, carrySpeedMs);
     this.truck.clearTireStreaks();

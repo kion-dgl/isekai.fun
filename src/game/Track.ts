@@ -1,6 +1,28 @@
 import * as THREE from 'three';
 import { SectorName, StageConfig } from '../types';
 import { MAX_STAGES } from '../data/stages';
+import {
+  addWindSway,
+  createCanopyCardsGeometry,
+  createCedarGeometry,
+  createConcreteTexture,
+  createGrainNormalTexture,
+  createLeafCardTexture,
+  createTrunkGeometry,
+  fbm2,
+  heightCanvasToNormalMap,
+  tickWind,
+} from './SceneryDetail';
+
+interface StagePalette {
+  grass: number;
+  forestFloor: number;
+  rock: number;
+  valley: number;
+  mountainLow: number;
+  mountainHigh: number;
+  leaves: number[];
+}
 
 export interface TrackSample {
   index: number;
@@ -48,6 +70,8 @@ export class TougeTrack {
   public readonly bounds = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
 
   private readonly sampleCount = 460;
+  /** Sky dome mesh; the engine renders it into an environment map for reflections. */
+  public skyDome!: THREE.Mesh;
 
   constructor(public readonly config: StageConfig) {
     this.roadHalfWidth = config.roadHalfWidth;
@@ -65,6 +89,7 @@ export class TougeTrack {
     this.buildRoadsideTerrainAndForest();
     this.buildDistantCliffsAndWaterfalls();
     this.buildGuardrailBanners();
+    this.buildCrossingStructures();
   }
 
   private getControlPointsForStage(): THREE.Vector3[] {
@@ -396,9 +421,13 @@ export class TougeTrack {
     geo.setIndex(indices);
     geo.computeVertexNormals();
 
+    const roadNormal = createGrainNormalTexture(this.config.stageNumber * 13 + 1, 256, 64, 5);
+    roadNormal.repeat.set(5, 5);
     const roadMat = new THREE.MeshStandardMaterial({
       map: this.createJapaneseRoadTexture(),
-      roughness: 0.82,
+      normalMap: roadNormal,
+      normalScale: new THREE.Vector2(0.5, 0.5),
+      roughness: 0.74,
       metalness: 0.0,
       side: THREE.DoubleSide,
     });
@@ -521,16 +550,26 @@ export class TougeTrack {
     const N = this.samples.length;
 
     const railMat = new THREE.MeshStandardMaterial({
-      color: 0xf0f4fa,
-      metalness: 0.35,
-      roughness: 0.35,
+      color: 0xdfe3e6,
+      metalness: 0.85,
+      roughness: 0.32,
       side: THREE.DoubleSide,
     });
+    // W-beam cross-section: [inward offset toward the road, height]
+    const wBeam: Array<[number, number]> = [
+      [0, 0.44], [0.05, 0.47], [0.085, 0.53], [0.085, 0.58], [0.03, 0.64], [0.03, 0.69],
+      [0.085, 0.75], [0.085, 0.8], [0.05, 0.86], [0, 0.9],
+    ];
+    const copingPos: number[] = [];
+    const copingIdx: number[] = [];
+    const stoneTex = createStoneWallTexture();
+    const stoneNormal = heightCanvasToNormalMap(stoneTex.image as HTMLCanvasElement, 4);
     const cliffMat = new THREE.MeshLambertMaterial({
-      map: createStoneWallTexture(),
+      map: stoneTex,
+      normalMap: stoneNormal,
+      normalScale: new THREE.Vector2(1.2, 1.2),
       color: this.config.theme === 'cyber_dusk' ? 0xb0a8bf : 0xc9c6bd,
       vertexColors: true,
-      flatShading: true,
       side: THREE.DoubleSide,
     });
     const hazardMat = new THREE.MeshBasicMaterial({ map: this.createChevronSignTexture() });
@@ -579,14 +618,20 @@ export class TougeTrack {
         const e1 = s1.center.clone().addScaledVector(s1.right, offset);
 
         if (b0 === 'guardrail' && b1 === 'guardrail') {
-          addQuad(
-            railPos,
-            railIdx,
-            e0.clone().add(new THREE.Vector3(0, 0.42, 0)),
-            e0.clone().add(new THREE.Vector3(0, 0.92, 0)),
-            e1.clone().add(new THREE.Vector3(0, 0.42, 0)),
-            e1.clone().add(new THREE.Vector3(0, 0.92, 0))
-          );
+          const in0 = s0.right.clone().multiplyScalar(-side);
+          const in1 = s1.right.clone().multiplyScalar(-side);
+          for (let k = 0; k < wBeam.length - 1; k++) {
+            const [o0, h0] = wBeam[k];
+            const [o1, h1] = wBeam[k + 1];
+            addQuad(
+              railPos,
+              railIdx,
+              e0.clone().addScaledVector(in0, o0).add(new THREE.Vector3(0, h0, 0)),
+              e0.clone().addScaledVector(in0, o1).add(new THREE.Vector3(0, h1, 0)),
+              e1.clone().addScaledVector(in1, o0).add(new THREE.Vector3(0, h0, 0)),
+              e1.clone().addScaledVector(in1, o1).add(new THREE.Vector3(0, h1, 0))
+            );
+          }
 
           if (i % 3 === 0) {
             dummy.position.set(e0.x, e0.y + 0.45, e0.z);
@@ -617,6 +662,12 @@ export class TougeTrack {
           const h0 = e0.distanceTo(top0) / 4;
           const h1 = e1.distanceTo(top1) / 4;
           cliffUv.push(u0, 0, u0, h0, u1, 0, u1, h1);
+          const out0 = s0.right.clone().multiplyScalar(side);
+          const out1 = s1.right.clone().multiplyScalar(side);
+          const lip0 = top0.clone().addScaledVector(out0, -0.18);
+          const lip1 = top1.clone().addScaledVector(out1, -0.18);
+          addQuad(copingPos, copingIdx, lip0.clone().add(new THREE.Vector3(0, -0.55, 0)), lip0, lip1.clone().add(new THREE.Vector3(0, -0.55, 0)), lip1);
+          addQuad(copingPos, copingIdx, lip0, lip0.clone().addScaledVector(out0, 1.0), lip1, lip1.clone().addScaledVector(out1, 1.0));
         } else if (b0 === 'open_cliff') {
           const p = s0.center.clone().addScaledVector(s0.right, side * (this.shoulderHalfWidth - 0.32));
           flatDummy.position.set(p.x, p.y + 0.08, p.z);
@@ -673,12 +724,19 @@ export class TougeTrack {
       g.setIndex(cliffIdx);
       g.computeVertexNormals();
       const cliffMesh = new THREE.Mesh(g, cliffMat);
+      if (copingPos.length > 0) {
+        const cg = new THREE.BufferGeometry();
+        cg.setAttribute('position', new THREE.Float32BufferAttribute(copingPos, 3));
+        cg.setIndex(copingIdx);
+        cg.computeVertexNormals();
+        this.group.add(new THREE.Mesh(cg, new THREE.MeshLambertMaterial({ color: 0xa9a69c, side: THREE.DoubleSide })));
+      }
       this.group.add(cliffMesh);
     }
 
     if (postMatrices.length > 0) {
       const inst = new THREE.InstancedMesh(
-        new THREE.BoxGeometry(0.14, 0.95, 0.14),
+        new THREE.CylinderGeometry(0.06, 0.06, 0.95, 10),
         new THREE.MeshStandardMaterial({ color: 0x677287, metalness: 0.5 }),
         postMatrices.length
       );
@@ -1168,7 +1226,8 @@ export class TougeTrack {
   }
 
   private buildMountainValleyAndCityBelow(): void {
-    this.group.add(this.createSkyDome());
+    this.skyDome = this.createSkyDome();
+    this.group.add(this.skyDome);
 
     const floorColor =
       this.config.theme === 'sunset'
@@ -1179,13 +1238,27 @@ export class TougeTrack {
             ? 0x1d344d
             : 0x3b1f33;
 
-    const valleyFloor = new THREE.Mesh(
-      new THREE.PlaneGeometry(2600, 2600),
-      new THREE.MeshStandardMaterial({ color: floorColor, roughness: 0.92 })
-    );
-    valleyFloor.rotation.x = -Math.PI / 2;
-    valleyFloor.position.set(80, -35, 160);
-    this.group.add(valleyFloor);
+    void floorColor;
+    const pal = this.palette();
+    const floorGeo = new THREE.PlaneGeometry(2600, 2600, 110, 110);
+    floorGeo.rotateX(-Math.PI / 2);
+    floorGeo.translate(80, 0, 160);
+    const fp = floorGeo.attributes.position as THREE.BufferAttribute;
+    const fcols: number[] = [];
+    const cA = new THREE.Color(pal.valley);
+    const cB = new THREE.Color(pal.forestFloor);
+    const tmpC = new THREE.Color();
+    for (let v = 0; v < fp.count; v++) {
+      const x = fp.getX(v);
+      const z = fp.getZ(v);
+      fp.setY(v, this.floorHeight(x, z));
+      const n = fbm2(x * 0.01, z * 0.01, 3, 41) * 0.5 + 0.5;
+      tmpC.copy(cA).lerp(cB, n);
+      fcols.push(tmpC.r, tmpC.g, tmpC.b);
+    }
+    floorGeo.setAttribute('color', new THREE.Float32BufferAttribute(fcols, 3));
+    floorGeo.computeVertexNormals();
+    this.group.add(new THREE.Mesh(floorGeo, new THREE.MeshLambertMaterial({ vertexColors: true })));
 
     const bay = new THREE.Mesh(
       new THREE.PlaneGeometry(900, 900),
@@ -1261,21 +1334,7 @@ export class TougeTrack {
       this.group.add(trim);
     });
 
-    const peakColor =
-      this.config.theme === 'cyber_dusk' ? 0x4b3c6e : this.config.theme === 'neon_storm' ? 0x2c4a6b : 0x46644a;
-    const peakMat = new THREE.MeshStandardMaterial({ color: peakColor, roughness: 0.9, flatShading: true });
-    const peaks = [
-      { x: -190, z: -260, r: 170, h: 240 },
-      { x: 260, z: -310, r: 190, h: 265 },
-      { x: 380, z: 30, r: 165, h: 215 },
-      { x: -240, z: 20, r: 160, h: 195 },
-      { x: 340, z: 420, r: 210, h: 245 },
-    ];
-    for (const p of peaks) {
-      const m = new THREE.Mesh(new THREE.ConeGeometry(p.r, p.h, 7), peakMat);
-      m.position.set(p.x, -35 + p.h * 0.5, p.z);
-      this.group.add(m);
-    }
+    this.buildMountainRange();
 
     const sunColor =
       this.config.theme === 'neon_storm' ? 0x8ef7ff : this.config.theme === 'overdrive' ? 0xff4757 : 0xfff6e0;
@@ -1285,6 +1344,34 @@ export class TougeTrack {
     );
     sun.position.set(160, 145, 760);
     this.group.add(sun);
+
+    // Soft atmospheric halo around the sun
+    const haloCanvas = document.createElement('canvas');
+    haloCanvas.width = 256;
+    haloCanvas.height = 256;
+    const hctx = haloCanvas.getContext('2d')!;
+    const hg = hctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+    hg.addColorStop(0, 'rgba(255,255,255,0.85)');
+    hg.addColorStop(0.18, 'rgba(255,255,255,0.35)');
+    hg.addColorStop(0.5, 'rgba(255,255,255,0.08)');
+    hg.addColorStop(1, 'rgba(255,255,255,0)');
+    hctx.fillStyle = hg;
+    hctx.fillRect(0, 0, 256, 256);
+    const haloTex = new THREE.CanvasTexture(haloCanvas);
+    haloTex.colorSpace = THREE.SRGBColorSpace;
+    const halo = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: haloTex,
+        color: sunColor,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      })
+    );
+    halo.scale.set(420, 420, 1);
+    halo.position.copy(sun.position);
+    this.group.add(halo);
 
     const cloudTint =
       this.config.theme === 'neon_storm' ? 0x99d6ff : this.config.theme === 'sunset' ? 0xffffff : 0xffd7c4;
@@ -1314,6 +1401,79 @@ export class TougeTrack {
   }
 
 
+  private palette(): StagePalette {
+    switch (this.config.theme) {
+      case 'cyber_dusk':
+        return { grass: 0x405a3f, forestFloor: 0x2f3d33, rock: 0x6a6472, valley: 0x3c4d3e, mountainLow: 0x3a4a46, mountainHigh: 0x6d6680, leaves: this.leafPalette() };
+      case 'neon_storm':
+        return { grass: 0x355a4c, forestFloor: 0x26403a, rock: 0x5c6670, valley: 0x30483f, mountainLow: 0x2c4a48, mountainHigh: 0x5d6d7a, leaves: this.leafPalette() };
+      case 'overdrive':
+        return { grass: 0x55573a, forestFloor: 0x3a3a2a, rock: 0x6e6058, valley: 0x4b4a34, mountainLow: 0x4a4432, mountainHigh: 0x7a6260, leaves: this.leafPalette() };
+      default:
+        return { grass: 0x5a8a3c, forestFloor: 0x36582c, rock: 0x77756d, valley: 0x4f7a3a, mountainLow: 0x3f6a3a, mountainHigh: 0x8a8c86, leaves: this.leafPalette() };
+    }
+  }
+
+  /** Valley floor height: gentle rolling ground, dipping under the bay. */
+  private floorHeight(x: number, z: number): number {
+    let h = -35 + fbm2(x * 0.006, z * 0.006, 3, 7) * 3.5;
+    // keep the bay's shoreline under water
+    const bx = Math.max(0, Math.abs(x + 220) - 400);
+    const bz = Math.max(0, Math.abs(z - 260) - 400);
+    const inBay = Math.hypot(bx, bz) < 1 ? 1 : 0;
+    if (inBay) h = Math.min(h, -36.5);
+    return h;
+  }
+
+  /** A continuous, noise-shaped mountain range ringing the valley (replaces the old cone peaks). */
+  private buildMountainRange(): void {
+    const pal = this.palette();
+    const cx = (this.bounds.minX + this.bounds.maxX) / 2;
+    const cz = (this.bounds.minZ + this.bounds.maxZ) / 2;
+    const seg = 220;
+    const rows = 26;
+    const r0 = 500;
+    const r1 = 900;
+    const bayAng = Math.atan2(260 - cz, -220 - cx);
+    const pos: number[] = [];
+    const col: number[] = [];
+    const idx: number[] = [];
+    const low = new THREE.Color(pal.mountainLow);
+    const high = new THREE.Color(pal.mountainHigh);
+    const c = new THREE.Color();
+    for (let r = 0; r < rows; r++) {
+      const t = r / (rows - 1);
+      const rad = r0 + (r1 - r0) * t;
+      for (let a = 0; a <= seg; a++) {
+        const ang = (a / seg) * Math.PI * 2;
+        const x = cx + Math.cos(ang) * rad;
+        const z = cz + Math.sin(ang) * rad;
+        let dAng = Math.abs(((ang - bayAng + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+        const bayDip = 1 - 0.85 * Math.exp(-(dAng * dAng) / 0.18);
+        const ridge = 1 - Math.abs(fbm2(Math.cos(ang) * 2.2 + 11, Math.sin(ang) * 2.2 + t * 1.5, 4, 3));
+        const rise = THREE.MathUtils.smoothstep(t, 0, 0.55);
+        const h = -35 + rise * (110 + ridge * ridge * 210) * bayDip + fbm2(x * 0.02, z * 0.02, 3, 5) * 8 * rise;
+        pos.push(x, h, z);
+        const k = THREE.MathUtils.clamp((h + 35) / 260, 0, 1);
+        c.copy(low).lerp(high, k * k);
+        col.push(c.r, c.g, c.b);
+      }
+    }
+    const w = seg + 1;
+    for (let r = 0; r < rows - 1; r++) {
+      for (let a = 0; a < seg; a++) {
+        const i0 = r * w + a;
+        idx.push(i0, i0 + w, i0 + 1, i0 + 1, i0 + w, i0 + w + 1);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    this.group.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+  }
+
   private leafPalette(): number[] {
     switch (this.config.theme) {
       case 'cyber_dusk':
@@ -1337,23 +1497,24 @@ export class TougeTrack {
     const N = this.samples.length;
     const rand = mulberry32(this.config.stageNumber * 311 + 5);
     const SH = this.shoulderHalfWidth;
+    const pal = this.palette();
 
-    // Lateral profile per barrier type: [offset from road edge, height relative to road edge]
+    // Lateral profile per barrier type: [offset from road edge, height relative to the road]
     type Prof = Array<[number, number]>;
     const profileFor = (s: TrackSample, side: -1 | 1, i: number): Prof => {
       const b = side === -1 ? s.leftBarrier : s.rightBarrier;
+      const ox = s.center.x + s.right.x * side * (SH + 40);
+      const oz = s.center.z + s.right.z * side * (SH + 40);
+      const floorRel = this.floorHeight(ox, oz) - s.center.y - 1;
       if (b === 'cliff_wall') {
         const top = 12.5 + ((i * 7) % 5);
-        return [[3.6, top - 0.6], [9, top + 2.5], [30, top + 11], [70, top + 22]];
+        return [[3.6, top - 0.6], [6, top + 0.8], [14, top + 5], [30, top + 12], [50, top + 19], [72, top + 24]];
       }
-      // Height of the valley floor relative to this stretch of road.
-      const floorRel = -35 - s.center.y - 1;
       if (b === 'guardrail') {
-        return [[0.2, -0.25], [4, -2.2], [22, Math.max(-9, floorRel)], [70, Math.min(-26, floorRel)]];
+        return [[0.2, -0.25], [2.5, -1.2], [6, -3.2], [14, Math.max(-7, floorRel)], [30, Math.max(-15, floorRel)], [72, Math.min(-28, floorRel)]];
       }
-      // Open cliff: a near-vertical rock face straight down to the valley, so a truck
-      // that goes over the edge falls clear of it.
-      return [[0.15, -0.6], [0.9, Math.max(-24, floorRel)], [1.6, floorRel * 0.7], [2.6, floorRel]];
+      // Open cliff: a near-vertical rock face straight down, so a truck that goes over falls clear of it.
+      return [[0.15, -0.6], [0.6, -6], [0.9, Math.max(-24, floorRel)], [1.3, floorRel * 0.55], [1.8, floorRel * 0.8], [2.6, floorRel]];
     };
 
     // How far out each side can go before it would reach another stretch of road.
@@ -1374,53 +1535,73 @@ export class TougeTrack {
       return 72;
     };
 
-    const heightAt = (prof: Prof, d: number): number => {
+    // Smooth (cosine) interpolation through the profile so slopes curve instead of kinking.
+    const profHeight = (prof: Prof, d: number): number => {
       if (d <= prof[0][0]) return prof[0][1];
       for (let k = 0; k < prof.length - 1; k++) {
         const [d0, h0] = prof[k];
         const [d1, h1] = prof[k + 1];
-        if (d <= d1) return THREE.MathUtils.lerp(h0, h1, (d - d0) / (d1 - d0));
+        if (d <= d1) {
+          const t = (d - d0) / (d1 - d0);
+          return h0 + (h1 - h0) * (0.5 - 0.5 * Math.cos(t * Math.PI));
+        }
       }
       return prof[prof.length - 1][1];
     };
 
+    interface Strip {
+      i: number;
+      side: -1 | 1;
+      prof: Prof;
+      maxD: number;
+      barrier: TrackSample['leftBarrier'];
+    }
+    const strips: Strip[] = [];
+
+    // One function decides where the ground is, used by both the mesh and the tree placement.
+    const groundPoint = (st: Strip, d: number, out: THREE.Vector3): THREE.Vector3 => {
+      const s = this.samples[st.i];
+      let dd = d;
+      const bx = s.center.x + s.right.x * st.side * (SH + d);
+      const bz = s.center.z + s.right.z * st.side * (SH + d);
+      let h = profHeight(st.prof, d);
+      if (st.barrier === 'open_cliff') {
+        // jagged rock: push the face in/out with noise, more the further down it goes
+        const depth = THREE.MathUtils.clamp(-h / 20, 0, 1);
+        dd = d + Math.max(0, fbm2(bx * 0.15, s.center.y * 0.08 + h * 0.12, 3, 61) + 0.4) * 2.2 * depth;
+      } else {
+        const amp = THREE.MathUtils.smoothstep(d, 3, 18) * 3.2;
+        h += fbm2(bx * 0.035, bz * 0.035, 4, 23) * amp;
+      }
+      return out.set(s.center.x + s.right.x * st.side * (SH + dd), s.center.y + h, s.center.z + s.right.z * st.side * (SH + dd));
+    };
+
+    const K = 12;
     const pos: number[] = [];
-    const col: number[] = [];
+    const uvs: number[] = [];
     const idx: number[] = [];
-    const c = new THREE.Color();
-    const grass = new THREE.Color(this.config.theme === 'sunset' ? 0x4f7a34 : 0x3f5236);
-    const forestFloor = new THREE.Color(this.config.theme === 'sunset' ? 0x34552a : 0x2c3a2a);
-    const rock = new THREE.Color(this.config.theme === 'cyber_dusk' ? 0x5e566b : 0x666a66);
-
-    const placements: Array<{ i: number; side: -1 | 1; prof: Prof; maxD: number }> = [];
-
+    const v = new THREE.Vector3();
     for (const side of [-1, 1] as const) {
       const base = pos.length / 3;
-      const cols = 4;
       for (let i = 0; i < N; i++) {
         const s = this.samples[i];
-        const b = side === -1 ? s.leftBarrier : s.rightBarrier;
+        const barrier = side === -1 ? s.leftBarrier : s.rightBarrier;
         const prof = profileFor(s, side, i);
         const maxD = Math.min(prof[prof.length - 1][0], clearance(i, side));
-        placements.push({ i, side, prof, maxD });
-        for (let k = 0; k < cols; k++) {
-          const d = Math.min(prof[k][0], maxD);
-          const h = heightAt(prof, d) + (k > 0 ? (rand() - 0.5) * 1.6 : 0);
-          const x = s.center.x + s.right.x * side * (SH + d);
-          const z = s.center.z + s.right.z * side * (SH + d);
-          pos.push(x, s.center.y + h, z);
-          const t = k / (cols - 1);
-          if (b === 'open_cliff') c.copy(rock).lerp(forestFloor, t * 0.4);
-          else if (b === 'cliff_wall') c.copy(forestFloor);
-          else c.copy(grass).lerp(forestFloor, t);
-          const v = 0.88 + rand() * 0.2;
-          col.push(c.r * v, c.g * v, c.b * v);
+        const st: Strip = { i, side, prof, maxD, barrier };
+        strips.push(st);
+        const d0 = prof[0][0];
+        for (let k = 0; k < K; k++) {
+          const d = d0 + (maxD - d0) * Math.pow(k / (K - 1), 1.7);
+          groundPoint(st, Math.min(d, maxD), v);
+          pos.push(v.x, v.y, v.z);
+          uvs.push(s.distance / 6, d / 6);
         }
         if (i < N - 1) {
-          for (let k = 0; k < cols - 1; k++) {
-            const a0 = base + i * cols + k;
+          for (let k = 0; k < K - 1; k++) {
+            const a0 = base + i * K + k;
             const a1 = a0 + 1;
-            const b0 = a0 + cols;
+            const b0 = a0 + K;
             const b1 = b0 + 1;
             if (side === 1) idx.push(a0, b0, a1, a1, b0, b1);
             else idx.push(a0, a1, b0, a1, b1, b0);
@@ -1431,14 +1612,48 @@ export class TougeTrack {
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setIndex(idx);
     geo.computeVertexNormals();
+
+    // Colour by slope: steep = rock, gentle = grass near the road, forest floor further out.
+    const nrm = geo.attributes.normal as THREE.BufferAttribute;
+    const cols: number[] = [];
+    const cGrass = new THREE.Color(pal.grass);
+    const cForest = new THREE.Color(pal.forestFloor);
+    const cRock = new THREE.Color(pal.rock);
+    const c = new THREE.Color();
+    for (let vi = 0; vi < nrm.count; vi++) {
+      const ny = Math.abs(nrm.getY(vi));
+      const k = vi % K;
+      const x = pos[vi * 3];
+      const y = pos[vi * 3 + 1];
+      const z = pos[vi * 3 + 2];
+      const n = fbm2(x * 0.08, z * 0.08, 2, 77) * 0.5 + 0.5;
+      c.copy(cGrass).lerp(cForest, THREE.MathUtils.clamp(k / (K * 0.45) + n * 0.3, 0, 1));
+      const steep = 1 - THREE.MathUtils.smoothstep(ny, 0.45, 0.7);
+      if (steep > 0) {
+        const strata = 0.85 + 0.15 * Math.sin(y * 0.9 + n * 3);
+        c.lerp(cRock.clone().multiplyScalar(strata), steep);
+      }
+      cols.push(c.r, c.g, c.b);
+    }
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    const grain = createGrainNormalTexture(this.config.stageNumber * 7 + 3, 256, 32, 6);
+    grain.repeat.set(1, 1);
     this.group.add(
-      new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }))
+      new THREE.Mesh(
+        geo,
+        new THREE.MeshLambertMaterial({
+          vertexColors: true,
+          side: THREE.DoubleSide,
+          normalMap: grain,
+          normalScale: new THREE.Vector2(0.9, 0.9),
+        })
+      )
     );
 
-    // --- Forest: broadleaf trees + cedars + roadside bushes, all on the ground ---
+    // --- Forest: card-leaf broadleaves, tiered cedars, shoulder bushes; all on the ground ---
     const dummy = new THREE.Object3D();
     const trunkMats: THREE.Matrix4[] = [];
     const broadMats: THREE.Matrix4[] = [];
@@ -1447,71 +1662,88 @@ export class TougeTrack {
     const cedarCols: THREE.Color[] = [];
     const bushMats: THREE.Matrix4[] = [];
     const bushCols: THREE.Color[] = [];
-    const palette = this.leafPalette().map((h) => new THREE.Color(h));
-    const pick = () => palette[Math.floor(rand() * palette.length)].clone().multiplyScalar(0.85 + rand() * 0.3);
+    const leaves = pal.leaves.map((h) => new THREE.Color(h));
+    const pick = () => leaves[Math.floor(rand() * leaves.length)].clone().multiplyScalar(0.85 + rand() * 0.3);
 
-    const plant = (x: number, y: number, z: number, scale: number, cedar: boolean) => {
-      // trunk base sunk 0.4 m into the ground
-      dummy.position.set(x, y - 0.4, z);
-      dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-      dummy.scale.set(scale, scale * (cedar ? 1.3 : 1), scale);
+    const plant = (x: number, y: number, z: number, scale: number, cedar: boolean, outX = 0, outZ = 0) => {
+      dummy.position.set(x, y - 0.35, z);
+      dummy.rotation.set((rand() - 0.5) * 0.08, rand() * Math.PI * 2, (rand() - 0.5) * 0.08);
+      dummy.scale.set(scale, scale * (cedar ? 1.35 : 1), scale);
       dummy.updateMatrix();
       trunkMats.push(dummy.matrix.clone());
       if (cedar) {
-        dummy.position.set(x, y + 7.5 * scale, z);
+        dummy.position.set(x, y + 7.6 * scale, z);
+        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
         dummy.scale.setScalar(scale);
         dummy.updateMatrix();
         cedarMats.push(dummy.matrix.clone());
-        cedarCols.push(pick().multiplyScalar(0.8));
+        cedarCols.push(pick().multiplyScalar(0.78));
       } else {
-        dummy.position.set(x, y + 5.2 * scale, z);
-        dummy.rotation.set(rand(), rand() * 6, rand());
-        dummy.scale.set(scale * (3.2 + rand() * 1.4), scale * (2.6 + rand() * 1.0), scale * (3.2 + rand() * 1.4));
-        dummy.updateMatrix();
-        broadMats.push(dummy.matrix.clone());
-        broadCols.push(pick());
+        // two or three overlapping leaf clumps per broadleaf tree
+        const clumps = 2 + Math.floor(rand() * 2);
+        const tint = pick();
+        for (let k = 0; k < clumps; k++) {
+          const a = rand() * Math.PI * 2;
+          const r = (k === 0 ? 0 : 1.2 + rand() * 1.0) * scale;
+          let ox = Math.cos(a) * r;
+          let oz = Math.sin(a) * r;
+          // never let side clumps lean out over the road
+          if (ox * outX + oz * outZ < 0) {
+            ox = -ox;
+            oz = -oz;
+          }
+          dummy.position.set(x + ox, y + (5.2 + rand() * 1.4 + (k === 0 ? 0.6 : 0)) * scale, z + oz);
+          dummy.rotation.set(rand() * 0.6, rand() * Math.PI * 2, rand() * 0.6);
+          const cs = (k === 0 ? 3.0 : 2.2 + rand() * 0.6) * scale;
+          dummy.scale.set(cs, cs * 0.8, cs);
+          dummy.updateMatrix();
+          broadMats.push(dummy.matrix.clone());
+          broadCols.push(tint.clone().multiplyScalar(0.92 + rand() * 0.16));
+        }
       }
     };
 
-    for (const pl of placements) {
-      const s = this.samples[pl.i];
-      const b = pl.side === -1 ? s.leftBarrier : s.rightBarrier;
-      if (b === 'open_cliff') continue;
-      const start = b === 'cliff_wall' ? 5 : 2.2;
-      if (pl.maxD <= start + 1) continue;
-      const count = b === 'cliff_wall' ? 3 : 2;
+    const gp = new THREE.Vector3();
+    for (const st of strips) {
+      const s = this.samples[st.i];
+      if (st.barrier === 'open_cliff') continue;
+      const start = st.barrier === 'cliff_wall' ? 5 : 4.8;
+      if (st.maxD <= start + 1) continue;
+      const count = st.barrier === 'cliff_wall' ? 3 : 2;
       for (let k = 0; k < count; k++) {
-        const d = start + Math.pow(rand(), 1.4) * (pl.maxD - start);
+        const d = start + Math.pow(rand(), 1.3) * (st.maxD - start);
+        groundPoint(st, d, gp);
         const along = (rand() - 0.5) * 2.4;
-        const x = s.center.x + s.right.x * pl.side * (SH + d) + s.tangent.x * along;
-        const z = s.center.z + s.right.z * pl.side * (SH + d) + s.tangent.z * along;
-        const y = s.center.y + heightAt(pl.prof, d);
-        plant(x, y, z, 0.75 + rand() * 0.7, rand() < 0.35);
+        plant(
+          gp.x + s.tangent.x * along,
+          gp.y,
+          gp.z + s.tangent.z * along,
+          0.75 + rand() * 0.7,
+          rand() < 0.4,
+          s.right.x * st.side,
+          s.right.z * st.side
+        );
       }
-      // Low bushes right along the shoulder for that dense, close-to-the-road foliage
-      if (b === 'guardrail' && rand() < 0.8) {
-        const d = 1.2 + rand() * 2.2;
-        const x = s.center.x + s.right.x * pl.side * (SH + d);
-        const z = s.center.z + s.right.z * pl.side * (SH + d);
-        const y = s.center.y + heightAt(pl.prof, d);
-        const sc = 0.9 + rand() * 0.9;
-        dummy.position.set(x, y + 0.3 * sc, z);
-        dummy.rotation.set(rand(), rand() * 6, rand());
-        dummy.scale.set(sc * 1.6, sc, sc * 1.6);
+      if (st.barrier === 'guardrail' && rand() < 0.85) {
+        const d = 0.9 + rand() * 2.0;
+        groundPoint(st, d, gp);
+        const sc = 0.8 + rand() * 0.8;
+        dummy.position.set(gp.x, gp.y + 0.55 * sc, gp.z);
+        dummy.rotation.set(rand() * 0.4, rand() * 6, rand() * 0.4);
+        dummy.scale.set(sc * 1.5, sc * 0.9, sc * 1.5);
         dummy.updateMatrix();
         bushMats.push(dummy.matrix.clone());
         bushCols.push(pick());
       }
     }
 
-    // Valley-floor forest, kept away from the road and the finish city
-    const floorY = -35;
+    // Valley-floor forest, kept away from the road, the bay and the finish city
     const endZ = this.samples[N - 1].center.z;
-    for (let k = 0; k < 900; k++) {
-      const x = this.bounds.minX - 260 + rand() * (this.bounds.maxX - this.bounds.minX + 520);
-      const z = this.bounds.minZ - 260 + rand() * (this.bounds.maxZ - this.bounds.minZ + 520);
-      if (x < -170 && z > 0) continue; // the bay
-      if (z > endZ - 160) continue; // the city
+    for (let k = 0; k < 1100; k++) {
+      const x = this.bounds.minX - 300 + rand() * (this.bounds.maxX - this.bounds.minX + 600);
+      const z = this.bounds.minZ - 300 + rand() * (this.bounds.maxZ - this.bounds.minZ + 600);
+      if (x < -170 && z > 0) continue;
+      if (z > endZ - 160) continue;
       let near = false;
       for (let j = 0; j < N; j += 3) {
         const cc = this.samples[j].center;
@@ -1521,25 +1753,220 @@ export class TougeTrack {
         }
       }
       if (near) continue;
-      plant(x, floorY, z, 1.1 + rand() * 0.9, rand() < 0.4);
+      plant(x, this.floorHeight(x, z), z, 1.1 + rand() * 0.9, rand() < 0.45);
     }
 
-    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.42, 6, 5);
-    trunkGeo.translate(0, 3, 0);
-    const add = (g: THREE.BufferGeometry, mats: THREE.Matrix4[], cols: THREE.Color[] | null, color = 0xffffff) => {
+    const leafMat = new THREE.MeshLambertMaterial({
+      map: createLeafCardTexture(this.config.stageNumber * 3 + 1),
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
+    });
+    addWindSway(leafMat, 0.06);
+    const coreMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const cedarMat = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4a3828 });
+
+    const add = (g: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[], tints: THREE.Color[] | null, sway = false) => {
       if (mats.length === 0) return;
-      const inst = new THREE.InstancedMesh(g, new THREE.MeshLambertMaterial({ color, flatShading: true }), mats.length);
+      const inst = new THREE.InstancedMesh(g, mat, mats.length);
       mats.forEach((m, i) => {
         inst.setMatrixAt(i, m);
-        if (cols) inst.setColorAt(i, cols[i]);
+        if (tints) inst.setColorAt(i, tints[i]);
       });
       inst.computeBoundingSphere();
+      if (sway) inst.onBeforeRender = () => tickWind(mat);
       this.group.add(inst);
     };
-    add(trunkGeo, trunkMats, null, 0x4a3828);
-    add(new THREE.IcosahedronGeometry(1, 1), broadMats, broadCols);
-    add(mergeCedarTiers(), cedarMats, cedarCols);
-    add(new THREE.IcosahedronGeometry(1, 0), bushMats, bushCols);
+    add(createTrunkGeometry(6), trunkMat, trunkMats, null);
+    // dark inner volume so the leaf cards never look see-through
+    add(new THREE.IcosahedronGeometry(0.62, 0), coreMat, broadMats, broadCols.map((cc) => cc.clone().multiplyScalar(0.55)));
+    add(createCanopyCardsGeometry(10, this.config.stageNumber), leafMat, broadMats, broadCols, true);
+    add(createCedarGeometry(), cedarMat, cedarMats, cedarCols);
+    add(createCanopyCardsGeometry(6, 40 + this.config.stageNumber), leafMat, bushMats, bushCols, true);
+  }
+
+  /**
+   * Where the road passes under itself, give it something real to pass through:
+   * the lower road runs through a Japanese rock-shed gallery, and the road above
+   * becomes a bridge on tall concrete piers.
+   */
+  private buildCrossingStructures(): void {
+    const N = this.samples.length;
+    const SH = this.shoulderHalfWidth;
+    const lowerHits: number[] = [];
+    const upperHits = new Set<number>();
+    for (let i = 0; i < N; i++) {
+      for (let j = 0; j < N; j++) {
+        if (Math.abs(i - j) < 25) continue;
+        const a = this.samples[i].center;
+        const b = this.samples[j].center;
+        if (b.y - a.y < 8) continue;
+        if (Math.hypot(a.x - b.x, a.z - b.z) < SH * 2 + 6) {
+          lowerHits.push(i);
+          upperHits.add(j);
+          break;
+        }
+      }
+    }
+    if (lowerHits.length === 0) return;
+
+    const concreteTex = createConcreteTexture(this.config.stageNumber * 5 + 2);
+    concreteTex.repeat.set(0.25, 0.25);
+    const concrete = new THREE.MeshLambertMaterial({ map: concreteTex, color: 0xd8d6d0 });
+    const sodium = new THREE.MeshBasicMaterial({ color: 0xffb347 });
+    const pal = this.palette();
+
+    // Group consecutive lower hits into gallery runs
+    const runs: Array<[number, number]> = [];
+    for (const i of lowerHits) {
+      const last = runs[runs.length - 1];
+      if (last && i - last[1] <= 3) last[1] = i;
+      else runs.push([i, i]);
+    }
+
+    for (const [r0, r1] of runs) {
+      const i0 = Math.max(1, r0 - 10);
+      const i1 = Math.min(N - 2, r1 + 10);
+      const W = SH + 1.1;
+      const roofY = 6.6;
+      // Roof slab, ribs and soil cap extruded along the road
+      const slab: number[] = [];
+      const slabIdx: number[] = [];
+      const soil: number[] = [];
+      const soilIdx: number[] = [];
+      const profileSlab: Array<[number, number]> = [[-W - 0.6, roofY], [W + 0.6, roofY], [W + 0.6, roofY + 0.9], [-W - 0.6, roofY + 0.9], [-W - 0.6, roofY]];
+      const profileSoil: Array<[number, number]> = [[-W - 1.6, roofY + 0.85], [-W, roofY + 1.5], [0, roofY + 1.9], [W, roofY + 1.5], [W + 1.6, roofY + 0.85]];
+      const extrude = (prof: Array<[number, number]>, arr: number[], ia: number[]) => {
+        const base = arr.length / 3;
+        for (let i = i0; i <= i1; i++) {
+          const s = this.samples[i];
+          for (const [lat, h] of prof) {
+            arr.push(s.center.x + s.right.x * lat, s.center.y + h, s.center.z + s.right.z * lat);
+          }
+          if (i < i1) {
+            const row = (i - i0) * prof.length;
+            for (let k = 0; k < prof.length - 1; k++) {
+              const a0 = base + row + k;
+              const b0 = a0 + prof.length;
+              ia.push(a0, b0, a0 + 1, a0 + 1, b0, b0 + 1);
+            }
+          }
+        }
+      };
+      extrude(profileSlab, slab, slabIdx);
+      extrude(profileSoil, soil, soilIdx);
+      const mk = (arr: number[], ia: number[], mat: THREE.Material) => {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+        // planar UVs from world xz for the concrete texture
+        const uv: number[] = [];
+        for (let k = 0; k < arr.length; k += 3) uv.push(arr[k] * 0.5 + arr[k + 1] * 0.5, arr[k + 2] * 0.5);
+        g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+        g.setIndex(ia);
+        g.computeVertexNormals();
+        const m = new THREE.Mesh(g, mat);
+        (m.material as THREE.Material).side = THREE.DoubleSide;
+        this.group.add(m);
+      };
+      mk(slab, slabIdx, concrete);
+      mk(soil, soilIdx, new THREE.MeshLambertMaterial({ color: pal.grass }));
+
+      // Columns on every open or guardrail side, ribs across the ceiling, sodium lights
+      const colGeo = new THREE.BoxGeometry(0.7, roofY, 0.9);
+      const ribGeo = new THREE.BoxGeometry(W * 2 + 1.2, 0.55, 0.6);
+      const lampGeo = new THREE.BoxGeometry(0.3, 0.1, 1.6);
+      const colM: THREE.Matrix4[] = [];
+      const ribM: THREE.Matrix4[] = [];
+      const lampM: THREE.Matrix4[] = [];
+      const d = new THREE.Object3D();
+      for (let i = i0; i <= i1; i++) {
+        const s = this.samples[i];
+        const yaw = Math.atan2(s.tangent.x, s.tangent.z);
+        if ((i - i0) % 3 === 0) {
+          for (const side of [-1, 1] as const) {
+            const b = side === -1 ? s.leftBarrier : s.rightBarrier;
+            if (b === 'cliff_wall') continue;
+            // over an open drop the columns stand on the road's edge lip, otherwise behind the rail
+            const lat = b === 'open_cliff' ? SH - 0.3 : W + 0.1;
+            d.position.set(s.center.x + s.right.x * side * lat, s.center.y + roofY / 2, s.center.z + s.right.z * side * lat);
+            d.rotation.set(0, yaw, 0);
+            d.scale.set(1, 1, 1);
+            d.updateMatrix();
+            colM.push(d.matrix.clone());
+          }
+          d.position.set(s.center.x, s.center.y + roofY - 0.25, s.center.z);
+          d.rotation.set(0, yaw + Math.PI / 2, 0);
+          d.updateMatrix();
+          ribM.push(d.matrix.clone());
+        }
+        if ((i - i0) % 2 === 1) {
+          d.position.set(s.center.x, s.center.y + roofY - 0.08, s.center.z);
+          d.rotation.set(0, yaw, 0);
+          d.updateMatrix();
+          lampM.push(d.matrix.clone());
+        }
+      }
+      for (const [g, mat, ms] of [[colGeo, concrete, colM], [ribGeo, concrete, ribM], [lampGeo, sodium, lampM]] as const) {
+        if (ms.length === 0) continue;
+        const inst = new THREE.InstancedMesh(g, mat, ms.length);
+        ms.forEach((m, k) => inst.setMatrixAt(k, m));
+        this.group.add(inst);
+      }
+
+      // Portal beams with a name plate at each end
+      for (const end of [i0, i1]) {
+        const s = this.samples[end];
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(W * 2 + 2.4, 1.6, 1.2), concrete);
+        beam.position.set(s.center.x, s.center.y + roofY + 0.4, s.center.z);
+        beam.rotation.y = Math.atan2(s.tangent.x, s.tangent.z) + Math.PI / 2;
+        this.group.add(beam);
+      }
+    }
+
+    // Bridge piers under the road above, kept clear of the road below
+    const pierGeo = new THREE.CylinderGeometry(1.25, 1.6, 1, 20);
+    pierGeo.translate(0, 0.5, 0);
+    const capGeo = new THREE.BoxGeometry(SH * 2 + 1.5, 1.6, 2.6);
+    const upper = [...upperHits].sort((a, b) => a - b);
+    const placed: number[] = [];
+    for (const j of upper) {
+      for (let jj = Math.max(0, j - 8); jj <= Math.min(N - 1, j + 8); jj++) {
+        if (placed.some((p) => Math.abs(p - jj) < 5)) continue;
+        const s = this.samples[jj];
+        const sides: number[] = [];
+        for (const lat of [-(SH - 1.6), SH - 1.6]) {
+          const px = s.center.x + s.right.x * lat;
+          const pz = s.center.z + s.right.z * lat;
+          let ok = true;
+          for (let i = 0; i < N; i++) {
+            if (Math.abs(i - jj) < 25) continue;
+            const c = this.samples[i].center;
+            if (c.y < s.center.y - 6 && Math.hypot(px - c.x, pz - c.z) < SH + 3) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) sides.push(lat);
+        }
+        if (sides.length === 0) continue;
+        placed.push(jj);
+        for (const lat of sides) {
+          const px = s.center.x + s.right.x * lat;
+          const pz = s.center.z + s.right.z * lat;
+          const bottom = this.floorHeight(px, pz) - 1;
+          const top = s.center.y - 3.2;
+          if (top - bottom < 4) continue;
+          const pier = new THREE.Mesh(pierGeo, concrete);
+          pier.position.set(px, bottom, pz);
+          pier.scale.y = top - bottom;
+          this.group.add(pier);
+        }
+        const cap = new THREE.Mesh(capGeo, concrete);
+        cap.position.set(s.center.x, s.center.y - 3.4, s.center.z);
+        cap.rotation.y = Math.atan2(s.tangent.x, s.tangent.z) + Math.PI / 2;
+        this.group.add(cap);
+      }
+    }
   }
 
   /** Big rock faces out in the valley with waterfalls pouring down them. */
@@ -1550,7 +1977,7 @@ export class TougeTrack {
     const cz = (this.bounds.minZ + this.bounds.maxZ) / 2;
     const floorY = -35;
 
-    const rockMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    const rockMat = new THREE.MeshLambertMaterial({ vertexColors: true });
     const fallTex = createWaterfallTexture();
     const mistTex = createMistTexture();
 
@@ -1581,10 +2008,10 @@ export class TougeTrack {
       g.lookAt(cx, floorY, cz); // face the track
 
       // Rugged cliff face: a displaced grid, rock coloured with green on the ledges
-      const face = new THREE.PlaneGeometry(width, height, 24, 18);
+      const face = new THREE.PlaneGeometry(width, height, 72, 56);
       const fp = face.attributes.position as THREE.BufferAttribute;
       const fc: number[] = [];
-      const rockC = new THREE.Color(0x77766e);
+      const rockC = new THREE.Color(this.palette().rock);
       const ledgeC = new THREE.Color(this.leafPalette()[0]);
       const tmp = new THREE.Color();
       for (let v = 0; v < fp.count; v++) {
@@ -1592,11 +2019,11 @@ export class TougeTrack {
         const vy = fp.getY(v);
         const edge = Math.abs(vx) / (width / 2);
         const n =
-          Math.sin(vx * 0.11 + vy * 0.05) * 4 + Math.sin(vy * 0.23 + vx * 0.03) * 3 + (rand() - 0.5) * 3.5;
+          fbm2(vx * 0.03 + sp.ang * 10, vy * 0.03, 5, 13) * 14 + Math.abs(fbm2(vx * 0.12, vy * 0.08, 3, 19)) * 5;
         const topCurve = vy > height / 2 - 1 ? -edge * edge * 30 : 0;
         fp.setXYZ(v, vx, vy + height / 2 + topCurve, n - edge * edge * 25);
-        const ledge = Math.max(0, Math.sin(vy * 0.18 + vx * 0.02)) > 0.82 ? 0.6 : 0;
-        tmp.copy(rockC).multiplyScalar(0.8 + rand() * 0.3).lerp(ledgeC, ledge);
+        const ledge = THREE.MathUtils.smoothstep(fbm2(vx * 0.05, vy * 0.09, 3, 29), 0.15, 0.45) * 0.7;
+        tmp.copy(rockC).multiplyScalar(0.82 + 0.18 * Math.sin(vy * 0.35 + n * 0.2)).lerp(ledgeC, ledge);
         fc.push(tmp.r, tmp.g, tmp.b);
       }
       face.setAttribute('color', new THREE.Float32BufferAttribute(fc, 3));
@@ -1605,8 +2032,8 @@ export class TougeTrack {
 
       // Forest along the clifftop
       const cap = new THREE.Mesh(
-        new THREE.CylinderGeometry(width * 0.48, width * 0.52, 8, 12, 1),
-        new THREE.MeshLambertMaterial({ color: this.leafPalette()[2], flatShading: true })
+        new THREE.CylinderGeometry(width * 0.48, width * 0.52, 8, 40, 1),
+        new THREE.MeshLambertMaterial({ color: this.leafPalette()[2] })
       );
       cap.scale.set(1, 1, 0.35);
       cap.position.set(0, height + 2, -width * 0.15);
@@ -1786,21 +2213,6 @@ function mulberry32(seed: number): () => number {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-}
-
-/** Two stacked cones in one geometry, same footprint as the old single cone (radius 2.9, height 9.6). */
-function mergeCedarTiers(): THREE.BufferGeometry {
-  const lower = new THREE.ConeGeometry(2.9, 6.2, 7).toNonIndexed();
-  lower.translate(0, -1.7, 0);
-  const upper = new THREE.ConeGeometry(2.0, 5.4, 7).toNonIndexed();
-  upper.translate(0, 2.1, 0);
-  const pos = new Float32Array(lower.attributes.position.array.length + upper.attributes.position.array.length);
-  pos.set(lower.attributes.position.array as Float32Array, 0);
-  pos.set(upper.attributes.position.array as Float32Array, lower.attributes.position.array.length);
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.computeVertexNormals();
-  return g;
 }
 
 function createCloudTexture(seed: number): THREE.CanvasTexture {
