@@ -230,151 +230,102 @@ export class TougeTrack {
   }
 
   private createJapaneseRoadTexture(): THREE.CanvasTexture {
-    const W = 512;
-    const H = 1024;
     const canvas = document.createElement('canvas');
-    canvas.width = W;
-    canvas.height = H;
+    canvas.width = 512;
+    canvas.height = 1024;
     const ctx = canvas.getContext('2d')!;
+    ctx.scale(1, 2); // keep the original 512x512 layout, drawn at double vertical resolution
     const rand = mulberry32(this.config.stageNumber * 977 + 13);
 
-    // Sun-bleached asphalt base
-    ctx.fillStyle = '#6b6966';
-    ctx.fillRect(0, 0, W, H);
+    const theme = this.config.theme;
+    // Always keep asphalt brightly readable (never pitch black!)
+    ctx.fillStyle =
+      theme === 'sunset'
+        ? '#4e5462'
+        : theme === 'cyber_dusk'
+          ? '#47455e'
+          : theme === 'neon_storm'
+            ? '#3e4761'
+            : '#524056';
+    ctx.fillRect(0, 0, 512, 512);
 
-    // Large soft tonal patches (repairs, oil, wear)
-    for (let i = 0; i < 70; i++) {
-      const x = rand() * W;
-      const y = rand() * H;
-      const r = 30 + rand() * 120;
+    // Soft tonal patches: resurfacing, oil stains, sun-faded areas
+    for (let i = 0; i < 60; i++) {
+      const x = rand() * 512;
+      const y = rand() * 512;
+      const r = 20 + rand() * 80;
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      const dark = rand() < 0.55;
-      g.addColorStop(0, dark ? 'rgba(40,40,42,0.22)' : 'rgba(150,146,138,0.16)');
+      g.addColorStop(0, rand() < 0.6 ? 'rgba(18,20,28,0.22)' : 'rgba(140,146,160,0.10)');
       g.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = g;
       ctx.fillRect(x - r, y - r, r * 2, r * 2);
     }
 
-    // Aggregate speckle
-    for (let i = 0; i < 26000; i++) {
-      const x = rand() * W;
-      const y = rand() * H;
-      const v = 70 + Math.floor(rand() * 70);
-      ctx.fillStyle = `rgba(${v},${v - 2},${v - 6},${0.35 + rand() * 0.4})`;
-      ctx.fillRect(x, y, 1 + rand() * 1.6, 1 + rand() * 1.6);
+    // Fine aggregate
+    for (let i = 0; i < 30000; i++) {
+      const x = rand() * 512;
+      const y = rand() * 512;
+      const v = 56 + Math.floor(rand() * 52);
+      ctx.fillStyle = `rgba(${v},${v + 3},${v + 10},${0.35 + rand() * 0.45})`;
+      ctx.fillRect(x, y, 0.8 + rand() * 1.4, 0.5 + rand() * 0.7);
     }
 
-    // Darker tyre-worn lanes
-    ctx.fillStyle = 'rgba(30, 30, 32, 0.18)';
-    for (const x of [118, 178, 334, 394]) ctx.fillRect(x, 0, 30, H);
-
     // Tar-sealed cracks
-    ctx.strokeStyle = 'rgba(28, 27, 26, 0.55)';
-    ctx.lineWidth = 1.4;
-    for (let i = 0; i < 26; i++) {
-      let x = 70 + rand() * (W - 140);
-      let y = rand() * H;
+    ctx.strokeStyle = 'rgba(14, 15, 20, 0.5)';
+    ctx.lineWidth = 0.9;
+    for (let i = 0; i < 22; i++) {
+      let x = 70 + rand() * 372;
+      let y = rand() * 512;
       ctx.beginPath();
       ctx.moveTo(x, y);
-      const steps = 6 + Math.floor(rand() * 10);
+      const steps = 5 + Math.floor(rand() * 8);
       for (let k = 0; k < steps; k++) {
-        x += (rand() - 0.5) * 22;
-        y += 10 + rand() * 26;
+        x += (rand() - 0.5) * 18;
+        y += 5 + rand() * 13;
         ctx.lineTo(x, y);
       }
       ctx.stroke();
     }
 
-    // Concrete gutters on both edges
-    ctx.fillStyle = '#a49d90';
-    ctx.fillRect(0, 0, 50, H);
-    ctx.fillRect(W - 50, 0, 50, H);
-    ctx.fillStyle = 'rgba(60, 56, 50, 0.6)';
-    ctx.fillRect(10, 0, 30, H);
-    ctx.fillRect(W - 40, 0, 30, H);
-    ctx.fillStyle = 'rgba(70, 66, 58, 0.5)';
-    for (let y = 0; y < H; y += 64) {
-      ctx.fillRect(0, y, 50, 2);
-      ctx.fillRect(W - 50, y, 50, 2);
+    ctx.fillStyle = 'rgba(22, 24, 34, 0.28)';
+    ctx.fillRect(108, 0, 36, 512);
+    ctx.fillRect(178, 0, 36, 512);
+    ctx.fillRect(298, 0, 36, 512);
+    ctx.fillRect(368, 0, 36, 512);
+
+    // Concrete U-gutters
+    ctx.fillStyle = theme === 'neon_storm' ? '#7a9ec2' : '#9aa3b2';
+    ctx.fillRect(0, 0, 54, 512);
+    ctx.fillRect(458, 0, 54, 512);
+
+    ctx.fillStyle = '#2d3445';
+    ctx.fillRect(7, 0, 36, 512);
+    ctx.fillRect(469, 0, 36, 512);
+    ctx.fillStyle = '#b0bacb';
+    for (let y = 0; y < 512; y += 22) {
+      ctx.fillRect(9, y, 32, 6);
+      ctx.fillRect(471, y, 32, 6);
     }
 
-    const paint = (x: number, w: number, color: string, dash?: [number, number]) => {
-      ctx.fillStyle = color;
-      if (!dash) {
-        ctx.fillRect(x, 0, w, H);
-      } else {
-        for (let y = 0; y < H; y += dash[0] + dash[1]) ctx.fillRect(x, y, w, dash[0]);
-      }
-      // worn, speckled paint
-      ctx.fillStyle = 'rgba(90, 88, 84, 0.45)';
-      for (let i = 0; i < H * 0.9; i++) ctx.fillRect(x + rand() * w, rand() * H, 1.5, 1.5);
-    };
+    // Bright edge lines (glowing cyan on Stage 3+ for ultra-crisp visibility!)
+    ctx.fillStyle = theme === 'neon_storm' ? '#66f7ff' : theme === 'overdrive' ? '#ffeb55' : '#ffffff';
+    ctx.fillRect(56, 0, 12, 512);
+    ctx.fillRect(444, 0, 12, 512);
 
-    // White fog lines + double yellow centre line
-    paint(58, 11, '#eceae4');
-    paint(W - 69, 11, '#eceae4');
-    paint(W / 2 - 13, 9, '#e5b22e');
-    paint(W / 2 + 4, 9, '#e5b22e');
+    // Center line
+    ctx.fillStyle = theme === 'cyber_dusk' ? '#ff4da6' : theme === 'neon_storm' ? '#ff2a85' : '#ffaa14';
+    ctx.fillRect(249, 0, 14, 512);
+
+    // Worn, speckled paint on every line
+    ctx.fillStyle = 'rgba(60, 62, 72, 0.5)';
+    for (const [x0, w] of [[56, 12], [444, 12], [249, 14]] as const) {
+      for (let i = 0; i < 900; i++) ctx.fillRect(x0 + rand() * w, rand() * 512, 1.2, 0.8);
+    }
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.anisotropy = 16;
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  }
-
-  private createGrassTuftTexture(): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d')!;
-    const rand = mulberry32(4242);
-    for (let i = 0; i < 220; i++) {
-      const x = 20 + rand() * 216;
-      const h = 90 + rand() * 160;
-      const lean = (rand() - 0.5) * 70;
-      const tone = rand();
-      const r = Math.floor(176 + tone * 60);
-      const g = Math.floor(140 + tone * 50);
-      const b = Math.floor(70 + tone * 40);
-      ctx.strokeStyle = `rgba(${r},${g},${b},${0.7 + rand() * 0.3})`;
-      ctx.lineWidth = 1 + rand() * 2.2;
-      ctx.beginPath();
-      ctx.moveTo(x, 256);
-      ctx.quadraticCurveTo(x + lean * 0.3, 256 - h * 0.5, x + lean, 256 - h);
-      ctx.stroke();
-    }
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  }
-
-  private createCloudTexture(seed: number): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d')!;
-    const rand = mulberry32(seed);
-    for (let i = 0; i < 46; i++) {
-      const x = 80 + rand() * 352;
-      const y = 110 + (rand() - 0.5) * 80;
-      const r = 30 + rand() * 70;
-      const g = ctx.createRadialGradient(x, y - r * 0.2, 0, x, y, r);
-      g.addColorStop(0, 'rgba(255,255,255,0.55)');
-      g.addColorStop(0.6, 'rgba(255,255,255,0.22)');
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(x - r, y - r, r * 2, r * 2);
-    }
-    // Shade the underside so clouds read as lit from the low sun.
-    const shade = ctx.createLinearGradient(0, 60, 0, 220);
-    shade.addColorStop(0, 'rgba(0,0,0,0)');
-    shade.addColorStop(1, 'rgba(70,80,110,0.35)');
-    ctx.globalCompositeOperation = 'source-atop';
-    ctx.fillStyle = shade;
-    ctx.fillRect(0, 0, 512, 256);
-    const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
   }
@@ -387,7 +338,7 @@ export class TougeTrack {
     ctx.clearRect(0, 0, 256, 512);
 
     ctx.fillStyle = color;
-    ctx.globalAlpha = 0.72;
+    ctx.globalAlpha = 0.85;
     ctx.font = '900 96px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -444,7 +395,7 @@ export class TougeTrack {
 
     const roadMat = new THREE.MeshStandardMaterial({
       map: this.createJapaneseRoadTexture(),
-      roughness: 0.86,
+      roughness: 0.82,
       metalness: 0.0,
       side: THREE.DoubleSide,
     });
@@ -483,8 +434,8 @@ export class TougeTrack {
       new THREE.Mesh(
         deckGeo,
         new THREE.MeshStandardMaterial({
-          color: 0x8f8678,
-          roughness: 0.95,
+          color: 0x7b8394,
+          roughness: 0.85,
           flatShading: true,
           side: THREE.DoubleSide,
         })
@@ -493,12 +444,12 @@ export class TougeTrack {
 
     // Japanese asphalt stencils
     const stencilSpecs: Array<{ idx: number; text: string; sub?: string; color: string; lane: number }> = [
-      { idx: 18, text: `ST${this.config.stageNumber}`, sub: 'GO!!', color: '#ece9e2', lane: 0 },
-      { idx: 68, text: '減速', sub: 'SLOW', color: '#e5b22e', lane: 2.2 },
-      { idx: 132, text: '急', sub: 'CURVE', color: '#ece9e2', lane: -2.2 },
-      { idx: 208, text: '危険', sub: 'CLIFF', color: '#e5b22e', lane: 0 },
-      { idx: 288, text: '40', sub: 'DRIFT', color: '#ece9e2', lane: -2.0 },
-      { idx: 365, text: '渋谷', sub: 'GOAL', color: '#ece9e2', lane: 0 },
+      { idx: 18, text: `ST${this.config.stageNumber}`, sub: 'GO!!', color: '#00f0ff', lane: 0 },
+      { idx: 68, text: '減速', sub: 'SLOW', color: '#ffd24c', lane: 2.2 },
+      { idx: 132, text: '急', sub: 'CURVE', color: '#ff5277', lane: -2.2 },
+      { idx: 208, text: '危険', sub: 'CLIFF', color: '#ff2a55', lane: 0 },
+      { idx: 288, text: '40', sub: 'DRIFT', color: '#f2f6ff', lane: -2.0 },
+      { idx: 365, text: '渋谷', sub: 'GOAL', color: '#00f0ff', lane: 0 },
     ];
 
     for (const sp of stencilSpecs) {
@@ -565,15 +516,15 @@ export class TougeTrack {
     const N = this.samples.length;
 
     const railMat = new THREE.MeshStandardMaterial({
-      color: 0xb9bcbd,
-      metalness: 0.75,
-      roughness: 0.42,
+      color: 0xf0f4fa,
+      metalness: 0.35,
+      roughness: 0.35,
       side: THREE.DoubleSide,
     });
     const cliffMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: this.config.theme === 'cyber_dusk' ? 0x6c657c : 0x6f7580,
       vertexColors: true,
-      roughness: 0.96,
+      roughness: 0.95,
       flatShading: true,
       side: THREE.DoubleSide,
     });
@@ -695,16 +646,16 @@ export class TougeTrack {
     if (cliffPos.length > 0) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(cliffPos, 3));
-      // Sandstone strata: warm tan rock, darker toward the base, with per-vertex variation.
+      // Rock strata and moss: per-vertex brightness/tint variation on the base colour.
       const cols: number[] = [];
-      const c = new THREE.Color();
-      const baseY = this.samples[this.samples.length - 1].center.y;
       for (let k = 0; k < cliffPos.length; k += 3) {
+        const x = cliffPos[k];
         const y = cliffPos[k + 1];
-        const n = Math.sin(y * 0.9 + cliffPos[k] * 0.07) * 0.5 + Math.sin(cliffPos[k + 2] * 0.13) * 0.5;
-        const strata = 0.5 + 0.5 * Math.sin((y - baseY) * 1.7);
-        c.setRGB(0.52 + n * 0.05 + strata * 0.06, 0.43 + n * 0.04 + strata * 0.04, 0.32 + n * 0.03);
-        cols.push(c.r, c.g, c.b);
+        const z = cliffPos[k + 2];
+        const n = Math.sin(y * 0.85 + x * 0.07) * 0.5 + Math.sin(z * 0.11 + y * 0.3) * 0.5;
+        const v = 0.78 + n * 0.16;
+        const moss = Math.max(0, Math.sin(x * 0.05 + z * 0.04)) * 0.12;
+        cols.push(v - moss, v + moss * 0.6, v - moss);
       }
       g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
       g.setIndex(cliffIdx);
@@ -717,7 +668,7 @@ export class TougeTrack {
     if (postMatrices.length > 0) {
       const inst = new THREE.InstancedMesh(
         new THREE.BoxGeometry(0.14, 0.95, 0.14),
-        new THREE.MeshStandardMaterial({ color: 0x8a8d8f, metalness: 0.6, roughness: 0.5 }),
+        new THREE.MeshStandardMaterial({ color: 0x677287, metalness: 0.5 }),
         postMatrices.length
       );
       postMatrices.forEach((m, i) => inst.setMatrixAt(i, m));
@@ -758,9 +709,9 @@ export class TougeTrack {
       const inst = new THREE.InstancedMesh(
         new THREE.PlaneGeometry(0.85, 2.4),
         new THREE.MeshBasicMaterial({
-          color: 0xf2c55a,
+          color: 0x00f0ff,
           transparent: true,
-          opacity: 0.32,
+          opacity: 0.58,
           side: THREE.DoubleSide,
         }),
         gutterMatrices.length
@@ -836,259 +787,130 @@ export class TougeTrack {
 
   private buildJapaneseRoadFurniture(): void {
     const N = this.samples.length;
-    const dummy = new THREE.Object3D();
-    const rand = mulberry32(this.config.stageNumber * 131 + 7);
 
-    // Wooden utility poles with cross-arms and sagging power lines
-    const poleGeo = new THREE.CylinderGeometry(0.16, 0.22, 11, 7);
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 0.95 });
-    const armGeo = new THREE.BoxGeometry(2.6, 0.16, 0.16);
-    const insulatorGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.28, 6);
-    const insulatorMat = new THREE.MeshStandardMaterial({ color: 0x6b7b70, roughness: 0.4 });
+    const poleGeo = new THREE.CylinderGeometry(0.1, 0.14, 7.6, 6);
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x525d73, metalness: 0.45 });
+    const armGeo = new THREE.BoxGeometry(2.5, 0.12, 0.12);
+    const bulbGeo = new THREE.BoxGeometry(0.8, 0.2, 0.42);
+    const bulbMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(this.config.theme === 'neon_storm' ? 0x6bf7ff : 0xffd27a).multiplyScalar(2.4),
+    });
 
     const poleMats: THREE.Matrix4[] = [];
     const armMats: THREE.Matrix4[] = [];
-    const insMats: THREE.Matrix4[] = [];
-    const wireTops: THREE.Vector3[][] = [[], [], []];
+    const bulbMats: THREE.Matrix4[] = [];
+    const dummy = new THREE.Object3D();
 
-    for (let i = 4; i < N - 4; i += 9) {
+    for (let i = 6; i < N - 6; i += 14) {
       const s = this.samples[i];
-      const side: -1 | 1 = s.leftBarrier === 'open_cliff' ? 1 : s.rightBarrier === 'open_cliff' ? -1 : 1;
-      const base = s.center.clone().addScaledVector(s.right, side * (this.shoulderHalfWidth + 2.2));
+      const side: -1 | 1 = s.leftBarrier === 'open_cliff' ? 1 : -1;
+      const base = s.center.clone().addScaledVector(s.right, side * (this.shoulderHalfWidth + 0.85));
       const yaw = Math.atan2(s.tangent.x, s.tangent.z);
-      const lean = (rand() - 0.5) * 0.05;
 
-      dummy.position.set(base.x, base.y + 5.2, base.z);
-      dummy.rotation.set(lean, yaw, lean * 0.6);
+      dummy.position.set(base.x, base.y + 3.8, base.z);
+      dummy.rotation.set(0, yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       poleMats.push(dummy.matrix.clone());
 
-      dummy.position.set(base.x, base.y + 10.1, base.z);
-      dummy.rotation.set(0, yaw + Math.PI / 2, 0);
+      const armPos = base.clone().addScaledVector(s.right, -side * 1.15);
+      dummy.position.set(armPos.x, base.y + 7.4, armPos.z);
       dummy.updateMatrix();
       armMats.push(dummy.matrix.clone());
 
-      for (let k = 0; k < 3; k++) {
-        const off = (k - 1) * 1.1;
-        const ip = base.clone().addScaledVector(s.right, off);
-        dummy.position.set(ip.x, base.y + 10.32, ip.z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.updateMatrix();
-        insMats.push(dummy.matrix.clone());
-        wireTops[k].push(new THREE.Vector3(ip.x, base.y + 10.45, ip.z));
-      }
+      const bulbPos = base.clone().addScaledVector(s.right, -side * 2.15);
+      dummy.position.set(bulbPos.x, base.y + 7.25, bulbPos.z);
+      dummy.updateMatrix();
+      bulbMats.push(dummy.matrix.clone());
     }
 
-    const addInst = (geo: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[], cast = true) => {
-      if (mats.length === 0) return;
-      const inst = new THREE.InstancedMesh(geo, mat, mats.length);
-      mats.forEach((m, i) => inst.setMatrixAt(i, m));
-      inst.castShadow = cast;
-      this.group.add(inst);
-    };
-    addInst(poleGeo, poleMat, poleMats);
-    addInst(armGeo, poleMat, armMats);
-    addInst(insulatorGeo, insulatorMat, insMats, false);
+    const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, poleMats.length);
+    poleMats.forEach((m, i) => poleInst.setMatrixAt(i, m));
+    poleInst.castShadow = true;
+    this.group.add(poleInst);
 
-    // Catenary wires between consecutive poles (skip spans that jump across the road).
-    const wirePts: number[] = [];
-    for (const line of wireTops) {
-      for (let k = 0; k < line.length - 1; k++) {
-        const a = line[k];
-        const b = line[k + 1];
-        if (a.distanceTo(b) > 45) continue;
-        const segs = 10;
-        for (let t = 0; t < segs; t++) {
-          const u0 = t / segs;
-          const u1 = (t + 1) / segs;
-          const sag0 = Math.sin(u0 * Math.PI) * 0.9;
-          const sag1 = Math.sin(u1 * Math.PI) * 0.9;
-          wirePts.push(
-            THREE.MathUtils.lerp(a.x, b.x, u0), THREE.MathUtils.lerp(a.y, b.y, u0) - sag0, THREE.MathUtils.lerp(a.z, b.z, u0),
-            THREE.MathUtils.lerp(a.x, b.x, u1), THREE.MathUtils.lerp(a.y, b.y, u1) - sag1, THREE.MathUtils.lerp(a.z, b.z, u1)
-          );
-        }
-      }
-    }
-    if (wirePts.length > 0) {
-      const wg = new THREE.BufferGeometry();
-      wg.setAttribute('position', new THREE.Float32BufferAttribute(wirePts, 3));
-      this.group.add(
-        new THREE.LineSegments(wg, new THREE.LineBasicMaterial({ color: 0x1d1b19, transparent: true, opacity: 0.85 }))
-      );
-    }
+    const armInst = new THREE.InstancedMesh(armGeo, poleMat, armMats.length);
+    armMats.forEach((m, i) => armInst.setMatrixAt(i, m));
+    this.group.add(armInst);
 
-    // Yellow curve-warning signs at the sharper bends
-    const signTex = this.createCurveWarningTexture();
-    const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.55 });
-    const signPostMat = new THREE.MeshStandardMaterial({ color: 0x8c8f92, metalness: 0.6, roughness: 0.5 });
+    const bulbInst = new THREE.InstancedMesh(bulbGeo, bulbMat, bulbMats.length);
+    bulbMats.forEach((m, i) => bulbInst.setMatrixAt(i, m));
+    this.group.add(bulbInst);
+
+    // Orange Convex Hairpin Mirrors
+    const mirrorPostMat = new THREE.MeshStandardMaterial({ color: 0xffaa00, roughness: 0.4 });
+    const mirrorGlassMat = new THREE.MeshStandardMaterial({ color: 0xdceeff, metalness: 0.9, roughness: 0.1 });
     for (const idx of [88, 175, 258, 336]) {
       const s = this.samples[idx];
       const side: -1 | 1 = s.curvature > 0 ? -1 : 1;
-      const p = s.center.clone().addScaledVector(s.right, side * (this.shoulderHalfWidth + 0.9));
-      const g = new THREE.Group();
-      g.position.copy(p);
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.6, 6), signPostMat);
-      post.position.y = 1.3;
-      const board = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.15, 0.05), signMat);
-      board.position.y = 2.55;
-      board.rotation.z = Math.PI / 4;
-      board.castShadow = true;
-      const ahead = s.center.clone().addScaledVector(s.tangent, -20);
-      g.lookAt(ahead.x, p.y, ahead.z);
-      g.add(post, board);
-      this.group.add(g);
+      const p = s.center.clone().addScaledVector(s.right, side * (this.shoulderHalfWidth + 0.7));
+      const mGroup = new THREE.Group();
+      mGroup.position.copy(p);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 3.6, 8), mirrorPostMat);
+      post.position.y = 1.8;
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 0.12, 16), mirrorPostMat);
+      rim.position.y = 3.5;
+      rim.rotation.x = Math.PI / 2;
+      const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.14, 16), mirrorGlassMat);
+      glass.position.y = 3.5;
+      glass.rotation.x = Math.PI / 2;
+      mGroup.lookAt(s.center.x, p.y, s.center.z);
+      mGroup.add(post, rim, glass);
+      this.group.add(mGroup);
     }
 
-    // Coast live oaks: twisted trunks under broad clumpy canopies
-    const trunkGeo = new THREE.CylinderGeometry(0.28, 0.55, 5.2, 6);
-    trunkGeo.translate(0, 2.6, 0);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3a2c, roughness: 0.95 });
-    const canopyGeo = new THREE.IcosahedronGeometry(1, 1);
-    const canopyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
-    const leafPalette = [0x5d6a33, 0x6e7538, 0x4f5c2e, 0x7a7a3e];
+    // Japanese cedars on cliff-wall slopes
+    const trunkGeo = new THREE.CylinderGeometry(0.32, 0.5, 3.0, 5);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.9 });
+    const leafGeo = mergeCedarTiers();
+    const leafMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.88,
+      flatShading: true,
+    });
 
     const trunkMats: THREE.Matrix4[] = [];
-    const canopyMats: THREE.Matrix4[] = [];
-    const canopyCols: THREE.Color[] = [];
+    const leafMats: THREE.Matrix4[] = [];
 
-    for (let i = 6; i < N - 4; i += 3) {
+    for (let i = 10; i < Math.floor(N * 0.78); i += 5) {
       const s = this.samples[i];
-      for (const side of [-1, 1] as const) {
-        const barrier = side === -1 ? s.leftBarrier : s.rightBarrier;
-        if (barrier === 'open_cliff') continue;
-        if (rand() > (barrier === 'cliff_wall' ? 0.35 : 0.55)) continue;
-        const dist = this.shoulderHalfWidth + (barrier === 'cliff_wall' ? 7 : 4) + rand() * 14;
-        const p = s.center.clone().addScaledVector(s.right, side * dist);
-        const lift = barrier === 'cliff_wall' ? 11 + rand() * 3 : -0.4;
-        const scale = 0.8 + rand() * 0.7;
-        const baseY = p.y + lift;
-        const tilt = (rand() - 0.5) * 0.5;
+      if (s.leftBarrier === 'open_cliff' && s.rightBarrier === 'open_cliff') continue;
+      const side: -1 | 1 = s.rightBarrier === 'cliff_wall' ? 1 : -1;
+      const dist = this.shoulderHalfWidth + 6.5 + ((i * 13) % 10);
+      const p = s.center.clone().addScaledVector(s.right, side * dist);
+      const scale = 0.9 + ((i * 5) % 8) * 0.1;
 
-        dummy.position.set(p.x, baseY, p.z);
-        dummy.rotation.set(tilt * 0.4, rand() * Math.PI * 2, tilt);
-        dummy.scale.setScalar(scale);
-        dummy.updateMatrix();
-        trunkMats.push(dummy.matrix.clone());
+      dummy.position.set(p.x, p.y + 4.5 + 1.2 * scale, p.z);
+      dummy.rotation.set(0, (i * 1.1) % Math.PI, 0);
+      dummy.scale.setScalar(scale);
+      dummy.updateMatrix();
+      trunkMats.push(dummy.matrix.clone());
 
-        const clumps = 4 + Math.floor(rand() * 3);
-        for (let k = 0; k < clumps; k++) {
-          const a = rand() * Math.PI * 2;
-          const r = (1 + rand() * 2.6) * scale;
-          dummy.position.set(p.x + Math.cos(a) * r, baseY + (4.6 + rand() * 1.8) * scale, p.z + Math.sin(a) * r);
-          dummy.rotation.set(rand(), rand(), rand());
-          dummy.scale.set((2.2 + rand() * 1.4) * scale, (1.3 + rand() * 0.7) * scale, (2.2 + rand() * 1.4) * scale);
-          dummy.updateMatrix();
-          canopyMats.push(dummy.matrix.clone());
-          canopyCols.push(new THREE.Color(leafPalette[Math.floor(rand() * leafPalette.length)]));
-        }
-      }
+      dummy.position.set(p.x, p.y + 4.5 + 6.3 * scale, p.z);
+      dummy.updateMatrix();
+      leafMats.push(dummy.matrix.clone());
     }
-    addInst(trunkGeo, trunkMat, trunkMats);
-    if (canopyMats.length > 0) {
-      const inst = new THREE.InstancedMesh(canopyGeo, canopyMat, canopyMats.length);
-      canopyMats.forEach((m, i) => {
-        inst.setMatrixAt(i, m);
-        inst.setColorAt(i, canopyCols[i]);
+
+    if (trunkMats.length > 0) {
+      const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, trunkMats.length);
+      trunkMats.forEach((m, i) => trunkInst.setMatrixAt(i, m));
+      this.group.add(trunkInst);
+
+      const leafBase = new THREE.Color(
+        this.config.theme === 'cyber_dusk' ? 0x3b4970 : this.config.theme === 'neon_storm' ? 0x1e5c6b : 0x2c6b43
+      );
+      const leafInst = new THREE.InstancedMesh(leafGeo, leafMat, leafMats.length);
+      const tint = new THREE.Color();
+      leafMats.forEach((m, i) => {
+        leafInst.setMatrixAt(i, m);
+        const v = 0.8 + ((i * 37) % 11) / 25;
+        tint.copy(leafBase).multiplyScalar(v);
+        leafInst.setColorAt(i, tint);
       });
-      inst.castShadow = true;
-      this.group.add(inst);
+      leafInst.castShadow = true;
+      trunkInst.castShadow = true;
+      this.group.add(leafInst);
     }
-
-    // Dry golden grass tufts lining the shoulders
-    const grassMat = new THREE.MeshStandardMaterial({
-      map: this.createGrassTuftTexture(),
-      alphaTest: 0.35,
-      side: THREE.DoubleSide,
-      roughness: 1,
-      color: 0xffffff,
-    });
-    const tuftGeo = new THREE.PlaneGeometry(1.6, 1.1);
-    tuftGeo.translate(0, 0.55, 0);
-    const crossGeo = tuftGeo.clone().rotateY(Math.PI / 2);
-    const tuftMats: THREE.Matrix4[] = [];
-    for (let i = 0; i < N - 1; i++) {
-      const s = this.samples[i];
-      for (const side of [-1, 1] as const) {
-        const barrier = side === -1 ? s.leftBarrier : s.rightBarrier;
-        const count = barrier === 'open_cliff' ? 2 : 3;
-        for (let k = 0; k < count; k++) {
-          const along = rand() * 2.6;
-          const outward = this.shoulderHalfWidth + 0.5 + rand() * (barrier === 'cliff_wall' ? 2.6 : 5);
-          const p = s.center.clone().addScaledVector(s.tangent, along).addScaledVector(s.right, side * outward);
-          const sc = 0.7 + rand() * 1.1;
-          dummy.position.set(p.x, p.y - 0.15, p.z);
-          dummy.rotation.set(0, rand() * Math.PI, 0);
-          dummy.scale.set(sc, sc * (0.8 + rand() * 0.6), sc);
-          dummy.updateMatrix();
-          tuftMats.push(dummy.matrix.clone());
-        }
-      }
-    }
-    addInst(tuftGeo, grassMat, tuftMats, false);
-    addInst(crossGeo, grassMat, tuftMats, false);
-
-    // Golden grass verge strips either side of the shoulder
-    const vergePos: number[] = [];
-    const vergeIdx: number[] = [];
-    for (const side of [-1, 1] as const) {
-      const base = vergePos.length / 3;
-      for (let i = 0; i < N; i++) {
-        const s = this.samples[i];
-        const inner = s.center.clone().addScaledVector(s.right, side * (this.shoulderHalfWidth + 0.15));
-        const outer = s.center.clone().addScaledVector(s.right, side * (this.shoulderHalfWidth + 7));
-        outer.y -= 0.5;
-        vergePos.push(inner.x, inner.y - 0.05, inner.z, outer.x, outer.y, outer.z);
-        if (i < N - 1) {
-          const a = base + i * 2;
-          const b = a + 1;
-          const c = a + 2;
-          const d = a + 3;
-          if (side === 1) vergeIdx.push(a, b, c, b, d, c);
-          else vergeIdx.push(a, c, b, b, c, d);
-        }
-      }
-    }
-    const vg = new THREE.BufferGeometry();
-    vg.setAttribute('position', new THREE.Float32BufferAttribute(vergePos, 3));
-    vg.setIndex(vergeIdx);
-    vg.computeVertexNormals();
-    this.group.add(
-      new THREE.Mesh(vg, new THREE.MeshStandardMaterial({ color: 0xa88c55, roughness: 1, side: THREE.DoubleSide }))
-    );
-  }
-
-  private createCurveWarningTexture(): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#e8b923';
-    ctx.fillRect(0, 0, 256, 256);
-    ctx.strokeStyle = '#111';
-    ctx.lineWidth = 14;
-    ctx.strokeRect(14, 14, 228, 228);
-    // Arrow drawn rotated back by 45deg so it reads upright on the diamond.
-    ctx.translate(128, 128);
-    ctx.rotate(-Math.PI / 4);
-    ctx.lineWidth = 22;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(-10, 70);
-    ctx.lineTo(-10, -5);
-    ctx.quadraticCurveTo(-10, -40, 30, -40);
-    ctx.stroke();
-    ctx.fillStyle = '#111';
-    ctx.beginPath();
-    ctx.moveTo(26, -72);
-    ctx.lineTo(66, -40);
-    ctx.lineTo(26, -8);
-    ctx.closePath();
-    ctx.fill();
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
   }
 
   private buildTimelinePersonalityProps(): void {
@@ -1281,12 +1103,12 @@ export class TougeTrack {
 
     const ring = new THREE.Mesh(
       new THREE.TorusGeometry(8.2, 0.65, 14, 42),
-      new THREE.MeshBasicMaterial({ color: nextStageLabel ? 0x00f0ff : 0xffd13b })
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(nextStageLabel ? 0x00f0ff : 0xffd13b).multiplyScalar(1.8) })
     );
     ring.position.y = 4.2;
     const innerRing = new THREE.Mesh(
       new THREE.TorusGeometry(6.9, 0.35, 12, 36),
-      new THREE.MeshBasicMaterial({ color: 0xff2a85 })
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff2a85).multiplyScalar(1.8) })
     );
     innerRing.position.y = 4.2;
 
@@ -1312,18 +1134,69 @@ export class TougeTrack {
     );
   }
 
+  private createSkyDome(): THREE.Mesh {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createLinearGradient(0, 0, 0, 512);
+
+    if (this.config.theme === 'sunset') {
+      grad.addColorStop(0.0, '#1e3c78');
+      grad.addColorStop(0.32, '#4a69a8');
+      grad.addColorStop(0.50, '#b56e9c');
+      grad.addColorStop(0.60, '#ff9c6e');
+      grad.addColorStop(0.68, '#ffd485');
+      grad.addColorStop(1.0, '#506478');
+    } else if (this.config.theme === 'cyber_dusk') {
+      grad.addColorStop(0.0, '#22185c');
+      grad.addColorStop(0.32, '#5e2a8c');
+      grad.addColorStop(0.52, '#d43d8a');
+      grad.addColorStop(0.62, '#ff6e7f');
+      grad.addColorStop(0.70, '#ffbe76');
+      grad.addColorStop(1.0, '#3e2c59');
+    } else if (this.config.theme === 'neon_storm') {
+      // Bright electric storm-indigo sky (super visible, NOT pitch black!)
+      grad.addColorStop(0.0, '#142454');
+      grad.addColorStop(0.35, '#254a8a');
+      grad.addColorStop(0.55, '#3b7bb8');
+      grad.addColorStop(0.65, '#68d4ff');
+      grad.addColorStop(0.72, '#ff66b2');
+      grad.addColorStop(1.0, '#253559');
+    } else {
+      // Overdrive Crimson/Gold Vaporwave
+      grad.addColorStop(0.0, '#3a114d');
+      grad.addColorStop(0.35, '#8f1d59');
+      grad.addColorStop(0.56, '#ff4757');
+      grad.addColorStop(0.68, '#ffd32a');
+      grad.addColorStop(1.0, '#472042');
+    }
+
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 512);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(980, 28, 20),
+      new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false })
+    );
+    dome.position.set(80, 40, 160);
+    return dome;
+  }
+
   private createBuildingFacadeTexture(accentHex: number): THREE.CanvasTexture {
     const canvas = document.createElement('canvas');
     canvas.width = 256;
     canvas.height = 512;
     const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#cdbb9c';
+    ctx.fillStyle = '#1c2133';
     ctx.fillRect(0, 0, 256, 512);
 
     for (let y = 24; y < 480; y += 34) {
       for (let x = 18; x < 236; x += 36) {
         const lit = (x * 7 + y * 13) % 5 !== 0;
-        ctx.fillStyle = lit ? ((x + y) % 3 === 0 ? '#f3d7a2' : '#5d6b75') : '#3c4148';
+        ctx.fillStyle = lit ? ((x + y) % 3 === 0 ? '#ffe8a3' : '#9ee7ff') : '#21273b';
         ctx.fillRect(x, y, 22, 18);
       }
     }
@@ -1337,8 +1210,16 @@ export class TougeTrack {
   }
 
   private buildMountainValleyAndCityBelow(): void {
+    this.group.add(this.createSkyDome());
 
-    const floorColor = 0x9a8350;
+    const floorColor =
+      this.config.theme === 'sunset'
+        ? 0x2d4d3e
+        : this.config.theme === 'cyber_dusk'
+          ? 0x2d2445
+          : this.config.theme === 'neon_storm'
+            ? 0x1d344d
+            : 0x3b1f33;
 
     const valleyFloor = new THREE.Mesh(
       new THREE.PlaneGeometry(2600, 2600),
@@ -1351,39 +1232,31 @@ export class TougeTrack {
     const bay = new THREE.Mesh(
       new THREE.PlaneGeometry(900, 900),
       new THREE.MeshStandardMaterial({
-        color: 0x2f5670,
+        color: this.config.theme === 'neon_storm' ? 0x2678b8 : 0x3b6ea5,
+        emissive: 0x2b3e5e,
         normalMap: createWaveNormalTexture(),
-        normalScale: new THREE.Vector2(0.55, 0.55),
-        roughness: 0.16,
-        metalness: 0.35,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughness: 0.18,
+        metalness: 0.55,
       })
     );
-    (bay.material as THREE.MeshStandardMaterial).normalMap!.repeat.set(36, 36);
+    (bay.material as THREE.MeshStandardMaterial).normalMap!.repeat.set(40, 40);
     bay.rotation.x = -Math.PI / 2;
     bay.position.set(-220, -34.2, 260);
     this.group.add(bay);
 
-    // Sea stacks off the coast
-    const stackMat = new THREE.MeshStandardMaterial({ color: 0x7d6a55, roughness: 0.95, flatShading: true });
-    const stackRand = mulberry32(this.config.stageNumber * 59 + 3);
-    for (let k = 0; k < 7; k++) {
-      const geo = new THREE.DodecahedronGeometry(1, 1);
-      const pos = geo.attributes.position as THREE.BufferAttribute;
-      for (let v = 0; v < pos.count; v++) {
-        pos.setXYZ(v, pos.getX(v) * (0.8 + stackRand() * 0.4), pos.getY(v), pos.getZ(v) * (0.8 + stackRand() * 0.4));
-      }
-      geo.computeVertexNormals();
-      const m = new THREE.Mesh(geo, stackMat);
-      const sx = 10 + stackRand() * 18;
-      m.scale.set(sx, 14 + stackRand() * 26, sx * (0.7 + stackRand() * 0.5));
-      m.position.set(-330 + stackRand() * 220, -36, 140 + stackRand() * 320);
-      m.rotation.y = stackRand() * Math.PI;
-      this.group.add(m);
-    }
-
-    const neonColors = [0xd8c7a8, 0xc9b493, 0xe3d6bd, 0xbfae92, 0xd2c1a0];
+    const neonColors = [0xff2a85, 0x00e5ff, 0xffd13b, 0x9b5dff, 0x2dff88];
     const facadeMats = neonColors.map(
-      (c) => new THREE.MeshStandardMaterial({ map: this.createBuildingFacadeTexture(c), roughness: 0.6 })
+      (c) => {
+        const tex = this.createBuildingFacadeTexture(c);
+        return new THREE.MeshStandardMaterial({
+          map: tex,
+          emissiveMap: tex,
+          emissive: 0xffffff,
+          emissiveIntensity: 0.55,
+          roughness: 0.6,
+        });
+      }
     );
 
     const endCenter = this.samples[this.samples.length - 1].center;
@@ -1424,13 +1297,14 @@ export class TougeTrack {
 
       const trim = new THREE.Mesh(
         new THREE.BoxGeometry(w + 0.6, 1.4, d + 0.6),
-        new THREE.MeshStandardMaterial({ color: neonColors[idx % neonColors.length], roughness: 0.8 })
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(neonColors[idx % neonColors.length]).multiplyScalar(2.2) })
       );
       trim.position.set(x, yBase + h - 0.8, z);
       this.group.add(trim);
     });
 
-    const peakColor = 0x8c7650;
+    const peakColor =
+      this.config.theme === 'cyber_dusk' ? 0x4b3c6e : this.config.theme === 'neon_storm' ? 0x2c4a6b : 0x3b5954;
     const peakMat = new THREE.MeshStandardMaterial({ color: peakColor, roughness: 0.9, flatShading: true });
     const peaks = [
       { x: -190, z: -260, r: 170, h: 240 },
@@ -1445,29 +1319,36 @@ export class TougeTrack {
       this.group.add(m);
     }
 
-    const cloudTint =
-      this.config.theme === 'overdrive' ? 0xffb39a : this.config.theme === 'neon_storm' ? 0xe8ecef : 0xffe6cc;
+    const sunColor =
+      this.config.theme === 'neon_storm' ? 0x8ef7ff : this.config.theme === 'overdrive' ? 0xff4757 : 0xffe29c;
+    const sun = new THREE.Mesh(
+      new THREE.SphereGeometry(44, 24, 24),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(sunColor).multiplyScalar(2.6), fog: false })
+    );
+    sun.position.set(160, 145, 760);
+    this.group.add(sun);
+
+    const cloudTint = this.config.theme === 'neon_storm' ? 0x99d6ff : 0xffd7c4;
     const cloudSpots = [
-      [-140, 170, 520, 260],
-      [280, 150, 560, 300],
-      [60, 200, 720, 380],
-      [-300, 140, 300, 220],
-      [380, 185, 240, 260],
-      [-60, 230, 900, 420],
-      [180, 120, 860, 300],
+      [-140, 210, 420, 230],
+      [280, 195, 360, 260],
+      [60, 235, 580, 320],
+      [-260, 180, 120, 200],
+      [340, 220, -140, 240],
+      [-40, 250, 760, 360],
     ];
     cloudSpots.forEach(([x, y, z, w], k) => {
       const sprite = new THREE.Sprite(
         new THREE.SpriteMaterial({
-          map: this.createCloudTexture(900 + k * 17),
+          map: createCloudTexture(900 + k * 17),
           color: cloudTint,
           transparent: true,
-          opacity: 0.85,
+          opacity: 0.8,
           depthWrite: false,
           fog: false,
         })
       );
-      sprite.scale.set(w, w * 0.42, 1);
+      sprite.scale.set(w, w * 0.4, 1);
       sprite.position.set(x, y, z);
       this.group.add(sprite);
     });
@@ -1565,6 +1446,49 @@ function mulberry32(seed: number): () => number {
   };
 }
 
+/** Two stacked cones in one geometry, same footprint as the old single cone (radius 2.9, height 9.6). */
+function mergeCedarTiers(): THREE.BufferGeometry {
+  const lower = new THREE.ConeGeometry(2.9, 6.2, 7).toNonIndexed();
+  lower.translate(0, -1.7, 0);
+  const upper = new THREE.ConeGeometry(2.0, 5.4, 7).toNonIndexed();
+  upper.translate(0, 2.1, 0);
+  const pos = new Float32Array(lower.attributes.position.array.length + upper.attributes.position.array.length);
+  pos.set(lower.attributes.position.array as Float32Array, 0);
+  pos.set(upper.attributes.position.array as Float32Array, lower.attributes.position.array.length);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+function createCloudTexture(seed: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const rand = mulberry32(seed);
+  for (let i = 0; i < 46; i++) {
+    const x = 80 + rand() * 352;
+    const y = 110 + (rand() - 0.5) * 80;
+    const r = 30 + rand() * 70;
+    const g = ctx.createRadialGradient(x, y - r * 0.2, 0, x, y, r);
+    g.addColorStop(0, 'rgba(255,255,255,0.5)');
+    g.addColorStop(0.6, 'rgba(255,255,255,0.2)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  const shade = ctx.createLinearGradient(0, 60, 0, 220);
+  shade.addColorStop(0, 'rgba(0,0,0,0)');
+  shade.addColorStop(1, 'rgba(60,50,90,0.35)');
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, 0, 512, 256);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 let waveNormalCache: THREE.CanvasTexture | null = null;
 /** Tileable choppy-water normal map, generated once. */
 function createWaveNormalTexture(): THREE.CanvasTexture {
@@ -1579,17 +1503,18 @@ function createWaveNormalTexture(): THREE.CanvasTexture {
     const u = (x / S) * Math.PI * 2;
     const v = (y / S) * Math.PI * 2;
     return (
-      Math.sin(u * 3 + v * 1) * 0.5 +
+      Math.sin(u * 3 + v) * 0.5 +
       Math.sin(u * 5 - v * 4) * 0.3 +
       Math.sin(u * 11 + v * 7) * 0.15 +
       Math.sin(u * 2 - v * 9) * 0.2
     );
   };
+  const n = new THREE.Vector3();
   for (let y = 0; y < S; y++) {
     for (let x = 0; x < S; x++) {
       const dx = h(x + 1, y) - h(x - 1, y);
       const dy = h(x, y + 1) - h(x, y - 1);
-      const n = new THREE.Vector3(-dx * 2.2, -dy * 2.2, 1).normalize();
+      n.set(-dx * 2.2, -dy * 2.2, 1).normalize();
       const i = (y * S + x) * 4;
       img.data[i] = (n.x * 0.5 + 0.5) * 255;
       img.data[i + 1] = (n.y * 0.5 + 0.5) * 255;

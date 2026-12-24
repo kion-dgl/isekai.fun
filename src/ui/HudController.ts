@@ -1354,17 +1354,12 @@ export class HudController {
       if (i === 0) ctx.moveTo(toX(c.x), toY(c.z));
       else ctx.lineTo(toX(c.x), toY(c.z));
     }
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
-    ctx.shadowBlur = 6;
+    ctx.strokeStyle = 'rgba(0, 229, 255, 0.6)';
+    ctx.lineWidth = 4;
     ctx.stroke();
-    ctx.shadowBlur = 0;
 
     const end = samples[samples.length - 1].center;
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = '#ff2a85';
     ctx.beginPath();
     ctx.arc(toX(end.x), toY(end.z), 4.5, 0, Math.PI * 2);
     ctx.fill();
@@ -1381,7 +1376,7 @@ export class HudController {
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(Math.atan2(Math.cos(snap.truckHeading), Math.sin(snap.truckHeading)));
-    ctx.fillStyle = '#7fe0a8';
+    ctx.fillStyle = '#ff2a85';
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1.5;
     ctx.beginPath();

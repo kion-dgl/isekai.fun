@@ -29,16 +29,9 @@ import { MusicPlayer } from './MusicPlayer';
 import { TougeTrack } from './Track';
 import { TruckKun } from './TruckKun';
 import { CinematicPipeline } from './CinematicPipeline';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
 
-interface AtmospherePreset {
-  sunElevationDeg: number;
-  sunAzimuthOffsetDeg: number;
-  turbidity: number;
-  rayleigh: number;
-  mieCoefficient: number;
-  mieDirectionalG: number;
-  skyGain: number;
+interface StageLighting {
+  background: number;
   fogColor: number;
   fogDensity: number;
   sunColor: number;
@@ -46,88 +39,70 @@ interface AtmospherePreset {
   hemiSky: number;
   hemiGround: number;
   hemiIntensity: number;
+  rimColor: number;
+  rimIntensity: number;
   exposure: number;
-  warmth: number;
 }
 
-// Golden-hour, sun-in-your-eyes downhill look. Each stage drifts later into the evening.
-const ATMOSPHERES: Record<StageConfig['theme'], AtmospherePreset> = {
+// Same sky/fog palette as before, with a stronger key light (now casting shadows)
+// and a bit less flat fill so surfaces read with real form.
+const STAGE_LIGHTING: Record<StageConfig['theme'], StageLighting> = {
   sunset: {
-    sunElevationDeg: 7,
-    sunAzimuthOffsetDeg: 0,
-    turbidity: 7,
-    rayleigh: 1.5,
-    mieCoefficient: 0.006,
-    mieDirectionalG: 0.86,
-    skyGain: 0.55,
-    fogColor: 0xd9b58e,
-    fogDensity: 0.0017,
-    sunColor: 0xffd6a3,
-    sunIntensity: 3.4,
-    hemiSky: 0xb8cde6,
-    hemiGround: 0x8a6a42,
-    hemiIntensity: 1.25,
-    exposure: 0.92,
-    warmth: 1.0,
+    background: 0x526b9c,
+    fogColor: 0xc48b9f,
+    fogDensity: 0.0011,
+    sunColor: 0xffd9a8,
+    sunIntensity: 2.9,
+    hemiSky: 0xbcd8ff,
+    hemiGround: 0x6b5c4f,
+    hemiIntensity: 1.2,
+    rimColor: 0x88c4ff,
+    rimIntensity: 0.9,
+    exposure: 1.08,
   },
   cyber_dusk: {
-    sunElevationDeg: 3.2,
-    sunAzimuthOffsetDeg: -10,
-    turbidity: 9,
-    rayleigh: 2.0,
-    mieCoefficient: 0.008,
-    mieDirectionalG: 0.88,
-    skyGain: 0.6,
-    fogColor: 0xd39a78,
-    fogDensity: 0.0019,
-    sunColor: 0xffb879,
-    sunIntensity: 3.0,
-    hemiSky: 0xaab6d8,
-    hemiGround: 0x7d5838,
+    background: 0x472870,
+    fogColor: 0x9e4b8a,
+    fogDensity: 0.00115,
+    sunColor: 0xffc08a,
+    sunIntensity: 2.6,
+    hemiSky: 0xb7a8ff,
+    hemiGround: 0x5a3f58,
     hemiIntensity: 1.15,
-    exposure: 0.95,
-    warmth: 1.15,
+    rimColor: 0xff6ec7,
+    rimIntensity: 1.0,
+    exposure: 1.1,
   },
   neon_storm: {
-    sunElevationDeg: 11,
-    sunAzimuthOffsetDeg: 14,
-    turbidity: 13,
-    rayleigh: 2.6,
-    mieCoefficient: 0.012,
-    mieDirectionalG: 0.8,
-    skyGain: 0.5,
-    fogColor: 0xb7bcbc,
-    fogDensity: 0.0024,
-    sunColor: 0xfff0d8,
+    background: 0x21447a,
+    fogColor: 0x3b6fa3,
+    fogDensity: 0.0011,
+    sunColor: 0xd6f4ff,
     sunIntensity: 2.4,
-    hemiSky: 0xc2cfdc,
-    hemiGround: 0x75664e,
-    hemiIntensity: 1.45,
-    exposure: 0.95,
-    warmth: 0.55,
+    hemiSky: 0x9fd2ff,
+    hemiGround: 0x3e4a5c,
+    hemiIntensity: 1.3,
+    rimColor: 0x66f7ff,
+    rimIntensity: 1.1,
+    exposure: 1.1,
   },
   overdrive: {
-    sunElevationDeg: 1.2,
-    sunAzimuthOffsetDeg: 6,
-    turbidity: 10,
-    rayleigh: 3.0,
-    mieCoefficient: 0.009,
-    mieDirectionalG: 0.9,
-    skyGain: 0.65,
-    fogColor: 0xc4806a,
-    fogDensity: 0.0021,
-    sunColor: 0xff9a62,
-    sunIntensity: 2.8,
-    hemiSky: 0x9aa6cc,
-    hemiGround: 0x6e4632,
-    hemiIntensity: 1.1,
-    exposure: 1.0,
-    warmth: 1.25,
+    background: 0x5c1845,
+    fogColor: 0xb8385a,
+    fogDensity: 0.00115,
+    sunColor: 0xffb070,
+    sunIntensity: 2.7,
+    hemiSky: 0xffb3c8,
+    hemiGround: 0x5a3040,
+    hemiIntensity: 1.15,
+    rimColor: 0xff4757,
+    rimIntensity: 1.0,
+    exposure: 1.1,
   },
 };
 
-// Base direction the sun sits in: low and ahead of the downhill run, so you ride into it.
-const SUN_BASE_AZIMUTH = Math.atan2(160, 760);
+// The sun keeps its old position relative to the track.
+const SUN_OFFSET = new THREE.Vector3(190, 240, 320).normalize();
 
 export interface GameCallbacks {
   onTelemetry: (snap: TelemetrySnapshot) => void;
@@ -154,10 +129,9 @@ export class GameEngine {
 
   private readonly speedlinesCanvas: HTMLCanvasElement;
   private readonly pipeline: CinematicPipeline;
-  private readonly sky: Sky;
-  private readonly sunLight = new THREE.DirectionalLight(0xffd6a3, 3.4);
-  private readonly hemiLight = new THREE.HemisphereLight(0xb8cde6, 0x8a6a42, 1.25);
-  private readonly sunDir = new THREE.Vector3(0.2, 0.12, 0.97).normalize();
+  private readonly sunLight = new THREE.DirectionalLight(0xffd9a8, 2.9);
+  private readonly hemiLight = new THREE.HemisphereLight(0xbcd8ff, 0x6b5c4f, 1.2);
+  private readonly rimLight = new THREE.DirectionalLight(0x88c4ff, 0.9);
   private readonly speedlinesCtx: CanvasRenderingContext2D;
 
   private keys = new Set<string>();
@@ -219,23 +193,13 @@ export class GameEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.92;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
 
     this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.25, 1400);
-
-    this.sky = new Sky();
-    this.sky.scale.setScalar(1000);
-    this.sky.frustumCulled = false;
-    const skyMat = this.sky.material as THREE.ShaderMaterial;
-    skyMat.uniforms.skyGain = { value: 1.0 };
-    skyMat.fragmentShader = skyMat.fragmentShader
-      .replace('uniform vec3 up;', 'uniform vec3 up;\nuniform float skyGain;')
-      .replace('gl_FragColor = vec4( retColor, 1.0 );', 'gl_FragColor = vec4( retColor * skyGain, 1.0 );');
-    this.scene.add(this.sky);
 
     this.setupLighting();
     this.pipeline = new CinematicPipeline(this.renderer, this.scene, this.camera);
@@ -261,30 +225,17 @@ export class GameEngine {
   }
 
   private applyStageAtmosphere(cfg: StageConfig): void {
-    const a = ATMOSPHERES[cfg.theme] ?? ATMOSPHERES.sunset;
-    const elev = THREE.MathUtils.degToRad(a.sunElevationDeg);
-    const az = SUN_BASE_AZIMUTH + THREE.MathUtils.degToRad(a.sunAzimuthOffsetDeg);
-    this.sunDir.set(Math.sin(az) * Math.cos(elev), Math.sin(elev), Math.cos(az) * Math.cos(elev)).normalize();
-
-    const u = (this.sky.material as THREE.ShaderMaterial).uniforms;
-    u.turbidity.value = a.turbidity;
-    u.rayleigh.value = a.rayleigh;
-    u.mieCoefficient.value = a.mieCoefficient;
-    u.mieDirectionalG.value = a.mieDirectionalG;
-    u.sunPosition.value.copy(this.sunDir);
-    u.skyGain.value = a.skyGain;
-
-    this.scene.background = new THREE.Color(a.fogColor);
-    this.scene.fog = new THREE.FogExp2(a.fogColor, a.fogDensity);
-
-    this.sunLight.color.setHex(a.sunColor);
-    this.sunLight.intensity = a.sunIntensity;
-    this.hemiLight.color.setHex(a.hemiSky);
-    this.hemiLight.groundColor.setHex(a.hemiGround);
-    this.hemiLight.intensity = a.hemiIntensity;
-    this.renderer.toneMappingExposure = a.exposure;
-
-    this.pipeline.setSunDirection(this.sunDir, new THREE.Color(a.sunColor).multiplyScalar(0.55), a.warmth);
+    const l = STAGE_LIGHTING[cfg.theme] ?? STAGE_LIGHTING.sunset;
+    this.scene.background = new THREE.Color(l.background);
+    this.scene.fog = new THREE.FogExp2(l.fogColor, l.fogDensity);
+    this.sunLight.color.setHex(l.sunColor);
+    this.sunLight.intensity = l.sunIntensity;
+    this.hemiLight.color.setHex(l.hemiSky);
+    this.hemiLight.groundColor.setHex(l.hemiGround);
+    this.hemiLight.intensity = l.hemiIntensity;
+    this.rimLight.color.setHex(l.rimColor);
+    this.rimLight.intensity = l.rimIntensity;
+    this.renderer.toneMappingExposure = l.exposure;
   }
 
   private setupLighting(): void {
@@ -305,10 +256,8 @@ export class GameEngine {
     this.scene.add(sun);
     this.scene.add(sun.target);
 
-    // Soft bounce from the warm, dry hillside opposite the sun.
-    const bounce = new THREE.DirectionalLight(0xc9a27a, 0.35);
-    bounce.position.set(-160, 60, -400);
-    this.scene.add(bounce);
+    this.rimLight.position.set(-220, 140, -180);
+    this.scene.add(this.rimLight);
   }
 
   private prepareShadows(group: THREE.Object3D): void {
@@ -318,19 +267,18 @@ export class GameEngine {
     });
   }
 
-  /** Keep the sky centred on the camera and the shadow frustum on Truck-kun. */
-  private updateSkyAndSun(): void {
-    this.sky.position.copy(this.camera.position);
+  /** Keep the shadow frustum centred on Truck-kun. */
+  private updateSun(): void {
     const p = this.physics.state.position;
     this.sunLight.target.position.copy(p);
-    this.sunLight.position.copy(p).addScaledVector(this.sunDir, 320);
+    this.sunLight.position.copy(p).addScaledVector(SUN_OFFSET, 320);
     this.sunLight.target.updateMatrixWorld();
   }
 
   private renderFrame(dt: number, speedKmh: number, danger: number, drifting: boolean): void {
-    this.updateSkyAndSun();
+    this.updateSun();
     const speedNorm =
-      THREE.MathUtils.clamp((speedKmh - 55) / 120, 0, 1) * 0.85 + (drifting ? 0.08 : 0);
+      THREE.MathUtils.clamp((speedKmh - 80) / 110, 0, 1) * 0.55 + (drifting ? 0.05 : 0);
     this.pipeline.render(dt, speedNorm, danger, this.camera);
   }
 
@@ -942,12 +890,12 @@ export class GameEngine {
     const h = this.speedlinesCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Motion blur and the cliff-danger vignette now come from the cinematic grade pass,
-    // so the canvas streaks only show while gutter-hooking, and much fainter.
-    void isDrifting;
-    void isCliffDanger;
-    if (!isGutterHook) return;
-    const intensity = 0.35 + THREE.MathUtils.clamp((speedKmh - 90) / 65, 0, 1) * 0.4;
+    const intensity =
+      THREE.MathUtils.clamp((speedKmh - 90) / 65, 0, 1) +
+      (isDrifting ? 0.28 : 0) +
+      (isGutterHook ? 0.35 : 0) +
+      (isCliffDanger ? 0.35 : 0);
+    if (intensity <= 0.08) return;
 
     const cx = w * 0.5;
     const cy = h * 0.5;
@@ -955,8 +903,12 @@ export class GameEngine {
     const lineCount = Math.floor(14 + intensity * 26);
 
     ctx.save();
-    ctx.strokeStyle = `rgba(255, 244, 225, ${Math.min(0.18, intensity * 0.2)})`;
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = isCliffDanger
+      ? `rgba(255, 42, 85, ${Math.min(0.5, intensity * 0.38)})`
+      : isGutterHook
+        ? `rgba(0, 240, 255, ${Math.min(0.45, intensity * 0.35)})`
+        : `rgba(255, 255, 255, ${Math.min(0.3, intensity * 0.22)})`;
+    ctx.lineWidth = isGutterHook || isCliffDanger ? 2.4 : 1.6;
 
     for (let i = 0; i < lineCount; i++) {
       const angle = Math.random() * Math.PI * 2;
