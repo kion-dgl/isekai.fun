@@ -28,6 +28,106 @@ import { MootManager } from './MootManager';
 import { MusicPlayer } from './MusicPlayer';
 import { TougeTrack } from './Track';
 import { TruckKun } from './TruckKun';
+import { CinematicPipeline } from './CinematicPipeline';
+import { Sky } from 'three/examples/jsm/objects/Sky.js';
+
+interface AtmospherePreset {
+  sunElevationDeg: number;
+  sunAzimuthOffsetDeg: number;
+  turbidity: number;
+  rayleigh: number;
+  mieCoefficient: number;
+  mieDirectionalG: number;
+  skyGain: number;
+  fogColor: number;
+  fogDensity: number;
+  sunColor: number;
+  sunIntensity: number;
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  exposure: number;
+  warmth: number;
+}
+
+// Golden-hour, sun-in-your-eyes downhill look. Each stage drifts later into the evening.
+const ATMOSPHERES: Record<StageConfig['theme'], AtmospherePreset> = {
+  sunset: {
+    sunElevationDeg: 7,
+    sunAzimuthOffsetDeg: 0,
+    turbidity: 7,
+    rayleigh: 1.5,
+    mieCoefficient: 0.006,
+    mieDirectionalG: 0.86,
+    skyGain: 0.55,
+    fogColor: 0xd9b58e,
+    fogDensity: 0.0017,
+    sunColor: 0xffd6a3,
+    sunIntensity: 3.4,
+    hemiSky: 0xb8cde6,
+    hemiGround: 0x8a6a42,
+    hemiIntensity: 1.25,
+    exposure: 0.92,
+    warmth: 1.0,
+  },
+  cyber_dusk: {
+    sunElevationDeg: 3.2,
+    sunAzimuthOffsetDeg: -10,
+    turbidity: 9,
+    rayleigh: 2.0,
+    mieCoefficient: 0.008,
+    mieDirectionalG: 0.88,
+    skyGain: 0.6,
+    fogColor: 0xd39a78,
+    fogDensity: 0.0019,
+    sunColor: 0xffb879,
+    sunIntensity: 3.0,
+    hemiSky: 0xaab6d8,
+    hemiGround: 0x7d5838,
+    hemiIntensity: 1.15,
+    exposure: 0.95,
+    warmth: 1.15,
+  },
+  neon_storm: {
+    sunElevationDeg: 11,
+    sunAzimuthOffsetDeg: 14,
+    turbidity: 13,
+    rayleigh: 2.6,
+    mieCoefficient: 0.012,
+    mieDirectionalG: 0.8,
+    skyGain: 0.5,
+    fogColor: 0xb7bcbc,
+    fogDensity: 0.0024,
+    sunColor: 0xfff0d8,
+    sunIntensity: 2.4,
+    hemiSky: 0xc2cfdc,
+    hemiGround: 0x75664e,
+    hemiIntensity: 1.45,
+    exposure: 0.95,
+    warmth: 0.55,
+  },
+  overdrive: {
+    sunElevationDeg: 1.2,
+    sunAzimuthOffsetDeg: 6,
+    turbidity: 10,
+    rayleigh: 3.0,
+    mieCoefficient: 0.009,
+    mieDirectionalG: 0.9,
+    skyGain: 0.65,
+    fogColor: 0xc4806a,
+    fogDensity: 0.0021,
+    sunColor: 0xff9a62,
+    sunIntensity: 2.8,
+    hemiSky: 0x9aa6cc,
+    hemiGround: 0x6e4632,
+    hemiIntensity: 1.1,
+    exposure: 1.0,
+    warmth: 1.25,
+  },
+};
+
+// Base direction the sun sits in: low and ahead of the downhill run, so you ride into it.
+const SUN_BASE_AZIMUTH = Math.atan2(160, 760);
 
 export interface GameCallbacks {
   onTelemetry: (snap: TelemetrySnapshot) => void;
@@ -53,6 +153,11 @@ export class GameEngine {
   public readonly music = new MusicPlayer();
 
   private readonly speedlinesCanvas: HTMLCanvasElement;
+  private readonly pipeline: CinematicPipeline;
+  private readonly sky: Sky;
+  private readonly sunLight = new THREE.DirectionalLight(0xffd6a3, 3.4);
+  private readonly hemiLight = new THREE.HemisphereLight(0xb8cde6, 0x8a6a42, 1.25);
+  private readonly sunDir = new THREE.Vector3(0.2, 0.12, 0.97).normalize();
   private readonly speedlinesCtx: CanvasRenderingContext2D;
 
   private keys = new Set<string>();
@@ -114,18 +219,36 @@ export class GameEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 0.92;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
-    this.applyStageAtmosphere(this.stageConfig);
 
     this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.25, 1400);
+
+    this.sky = new Sky();
+    this.sky.scale.setScalar(1000);
+    this.sky.frustumCulled = false;
+    const skyMat = this.sky.material as THREE.ShaderMaterial;
+    skyMat.uniforms.skyGain = { value: 1.0 };
+    skyMat.fragmentShader = skyMat.fragmentShader
+      .replace('uniform vec3 up;', 'uniform vec3 up;\nuniform float skyGain;')
+      .replace('gl_FragColor = vec4( retColor, 1.0 );', 'gl_FragColor = vec4( retColor * skyGain, 1.0 );');
+    this.scene.add(this.sky);
+
     this.setupLighting();
+    this.pipeline = new CinematicPipeline(this.renderer, this.scene, this.camera);
+    this.applyStageAtmosphere(this.stageConfig);
 
     this.track = new TougeTrack(this.stageConfig);
     this.scene.add(this.track.group);
+    this.prepareShadows(this.track.group);
 
     this.truck = new TruckKun(this.scene);
+    this.truck.root.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true;
+    });
     this.physics = new DriftPhysics(this.track);
     this.moots = new MootManager(this.scene, this.track);
     this.cliffGhosts = new CliffGhosts(this.scene);
@@ -138,32 +261,77 @@ export class GameEngine {
   }
 
   private applyStageAtmosphere(cfg: StageConfig): void {
-    if (cfg.theme === 'sunset') {
-      this.scene.background = new THREE.Color(0x526b9c);
-      this.scene.fog = new THREE.FogExp2(0xc48b9f, 0.0011);
-    } else if (cfg.theme === 'cyber_dusk') {
-      this.scene.background = new THREE.Color(0x472870);
-      this.scene.fog = new THREE.FogExp2(0x9e4b8a, 0.00115);
-    } else if (cfg.theme === 'neon_storm') {
-      this.scene.background = new THREE.Color(0x21447a);
-      this.scene.fog = new THREE.FogExp2(0x3b6fa3, 0.0011);
-    } else {
-      this.scene.background = new THREE.Color(0x5c1845);
-      this.scene.fog = new THREE.FogExp2(0xb8385a, 0.00115);
-    }
+    const a = ATMOSPHERES[cfg.theme] ?? ATMOSPHERES.sunset;
+    const elev = THREE.MathUtils.degToRad(a.sunElevationDeg);
+    const az = SUN_BASE_AZIMUTH + THREE.MathUtils.degToRad(a.sunAzimuthOffsetDeg);
+    this.sunDir.set(Math.sin(az) * Math.cos(elev), Math.sin(elev), Math.cos(az) * Math.cos(elev)).normalize();
+
+    const u = (this.sky.material as THREE.ShaderMaterial).uniforms;
+    u.turbidity.value = a.turbidity;
+    u.rayleigh.value = a.rayleigh;
+    u.mieCoefficient.value = a.mieCoefficient;
+    u.mieDirectionalG.value = a.mieDirectionalG;
+    u.sunPosition.value.copy(this.sunDir);
+    u.skyGain.value = a.skyGain;
+
+    this.scene.background = new THREE.Color(a.fogColor);
+    this.scene.fog = new THREE.FogExp2(a.fogColor, a.fogDensity);
+
+    this.sunLight.color.setHex(a.sunColor);
+    this.sunLight.intensity = a.sunIntensity;
+    this.hemiLight.color.setHex(a.hemiSky);
+    this.hemiLight.groundColor.setHex(a.hemiGround);
+    this.hemiLight.intensity = a.hemiIntensity;
+    this.renderer.toneMappingExposure = a.exposure;
+
+    this.pipeline.setSunDirection(this.sunDir, new THREE.Color(a.sunColor).multiplyScalar(0.55), a.warmth);
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight(0xbcd8ff, 0x6b5c4f, 1.55);
-    this.scene.add(hemi);
+    this.scene.add(this.hemiLight);
 
-    const sunLight = new THREE.DirectionalLight(0xffe0b2, 2.2);
-    sunLight.position.set(190, 240, 320);
-    this.scene.add(sunLight);
+    const sun = this.sunLight;
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -46;
+    sun.shadow.camera.right = 46;
+    sun.shadow.camera.top = 46;
+    sun.shadow.camera.bottom = -46;
+    sun.shadow.camera.near = 1;
+    sun.shadow.camera.far = 700;
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.04;
+    sun.shadow.radius = 3;
+    this.scene.add(sun);
+    this.scene.add(sun.target);
 
-    const rimLight = new THREE.DirectionalLight(0x88c4ff, 0.85);
-    rimLight.position.set(-220, 140, -180);
-    this.scene.add(rimLight);
+    // Soft bounce from the warm, dry hillside opposite the sun.
+    const bounce = new THREE.DirectionalLight(0xc9a27a, 0.35);
+    bounce.position.set(-160, 60, -400);
+    this.scene.add(bounce);
+  }
+
+  private prepareShadows(group: THREE.Object3D): void {
+    group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) m.receiveShadow = true;
+    });
+  }
+
+  /** Keep the sky centred on the camera and the shadow frustum on Truck-kun. */
+  private updateSkyAndSun(): void {
+    this.sky.position.copy(this.camera.position);
+    const p = this.physics.state.position;
+    this.sunLight.target.position.copy(p);
+    this.sunLight.position.copy(p).addScaledVector(this.sunDir, 320);
+    this.sunLight.target.updateMatrixWorld();
+  }
+
+  private renderFrame(dt: number, speedKmh: number, danger: number, drifting: boolean): void {
+    this.updateSkyAndSun();
+    const speedNorm =
+      THREE.MathUtils.clamp((speedKmh - 55) / 120, 0, 1) * 0.85 + (drifting ? 0.08 : 0);
+    this.pipeline.render(dt, speedNorm, danger, this.camera);
   }
 
   private bindEvents(): void {
@@ -277,6 +445,7 @@ export class GameEngine {
     this.scene.remove(this.track.group);
     this.track = new TougeTrack(this.stageConfig);
     this.scene.add(this.track.group);
+    this.prepareShadows(this.track.group);
 
     this.physics.setTrack(this.track, carrySpeedMs);
     this.truck.clearTireStreaks();
@@ -370,6 +539,7 @@ export class GameEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.pipeline.setSize(w, h);
     this.speedlinesCanvas.width = w;
     this.speedlinesCanvas.height = h;
   }
@@ -427,7 +597,7 @@ export class GameEngine {
         st.position.z + Math.cos(yaw) * 6
       );
       this.truck.updateVisuals(rawDt, 0, 0, 0, false, false, false, false);
-      this.renderer.render(this.scene, this.camera);
+      this.renderFrame(rawDt, 0, 0, false);
       return;
     }
 
@@ -685,7 +855,12 @@ export class GameEngine {
       truckZ: latestSt.position.z,
     });
 
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame(
+      rawDt,
+      Math.abs(latestSt.speedMs) * 3.6,
+      latestSt.isCliffDanger ? 1 : 0,
+      latestSt.isDrifting
+    );
   };
 
   private updateCamera(dt: number, speedKmh: number): void {
@@ -767,12 +942,12 @@ export class GameEngine {
     const h = this.speedlinesCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    const intensity =
-      THREE.MathUtils.clamp((speedKmh - 90) / 65, 0, 1) +
-      (isDrifting ? 0.28 : 0) +
-      (isGutterHook ? 0.35 : 0) +
-      (isCliffDanger ? 0.35 : 0);
-    if (intensity <= 0.08) return;
+    // Motion blur and the cliff-danger vignette now come from the cinematic grade pass,
+    // so the canvas streaks only show while gutter-hooking, and much fainter.
+    void isDrifting;
+    void isCliffDanger;
+    if (!isGutterHook) return;
+    const intensity = 0.35 + THREE.MathUtils.clamp((speedKmh - 90) / 65, 0, 1) * 0.4;
 
     const cx = w * 0.5;
     const cy = h * 0.5;
@@ -780,12 +955,8 @@ export class GameEngine {
     const lineCount = Math.floor(14 + intensity * 26);
 
     ctx.save();
-    ctx.strokeStyle = isCliffDanger
-      ? `rgba(255, 42, 85, ${Math.min(0.5, intensity * 0.38)})`
-      : isGutterHook
-        ? `rgba(0, 240, 255, ${Math.min(0.45, intensity * 0.35)})`
-        : `rgba(255, 255, 255, ${Math.min(0.3, intensity * 0.22)})`;
-    ctx.lineWidth = isGutterHook || isCliffDanger ? 2.4 : 1.6;
+    ctx.strokeStyle = `rgba(255, 244, 225, ${Math.min(0.18, intensity * 0.2)})`;
+    ctx.lineWidth = 1.2;
 
     for (let i = 0; i < lineCount; i++) {
       const angle = Math.random() * Math.PI * 2;

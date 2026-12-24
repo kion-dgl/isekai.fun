@@ -2514,3 +2514,342 @@ kbd {
     font-size: 10px;
   }
 }
+
+/* ==========================================================================
+   Golden-hour cinematic HUD
+   Minimal white type floating over the picture, no panels: timer top-left,
+   speed bottom-left, score bottom-right, line minimap top-right.
+   ========================================================================== */
+#hud {
+  --hud-font: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif;
+  --hud-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), 0 2px 18px rgba(0, 0, 0, 0.22);
+  font-family: var(--hud-font);
+  color: #fff;
+}
+
+#hud .arcade-box,
+#hud .tach-cluster,
+#hud .minimap-wrap {
+  background: none;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  padding: 0;
+  min-width: 0;
+}
+
+#hud .label,
+#hud .speed-unit,
+#hud .minimap-label,
+#hud .progress-pct {
+  color: rgba(255, 255, 255, 0.78);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  text-shadow: var(--hud-shadow);
+}
+
+/* Timer + stage: top-left, small */
+#hud .hud-top-center {
+  top: 22px;
+  left: 26px;
+  transform: none;
+  align-items: flex-start;
+}
+#hud .timer-box {
+  text-align: left;
+}
+#hud .stage-pill {
+  background: none;
+  padding: 0;
+  font-style: normal;
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.7);
+  text-shadow: var(--hud-shadow);
+}
+#hud .timer-value {
+  font-size: 22px;
+  font-weight: 600;
+  font-style: normal;
+  text-shadow: var(--hud-shadow);
+}
+#hud .progress-row {
+  width: 150px;
+}
+#hud .progress-track {
+  height: 2px;
+  background: rgba(255, 255, 255, 0.25);
+}
+#hud .progress-fill {
+  background: #fff;
+}
+
+/* Score: bottom-right */
+#hud .hud-top-left {
+  top: auto;
+  left: auto;
+  right: 30px;
+  bottom: 26px;
+  align-items: flex-end;
+}
+#hud .score-box {
+  text-align: right;
+}
+#hud .score-box .label {
+  display: none;
+}
+#hud .score-box .value {
+  font-size: 30px;
+  font-weight: 600;
+  font-style: normal;
+  text-shadow: var(--hud-shadow);
+  font-variant-numeric: tabular-nums;
+}
+#hud .score-box .sub-value {
+  color: rgba(255, 255, 255, 0.7);
+  font-weight: 500;
+  font-size: 11px;
+  text-shadow: var(--hud-shadow);
+}
+#hud .combo-wrap {
+  background: none;
+  border: none;
+  transform: none;
+  padding: 0;
+  text-align: right;
+}
+#hud .combo-badge {
+  font-size: 15px;
+  font-weight: 600;
+  font-style: normal;
+  color: #ffd79a;
+  text-shadow: var(--hud-shadow);
+}
+#hud .combo-bar-track {
+  height: 2px;
+  background: rgba(255, 255, 255, 0.25);
+}
+#hud .combo-bar-fill {
+  background: #ffd79a;
+}
+
+/* Speed: bottom-left, big number + small unit */
+#hud .hud-bottom-right {
+  right: auto;
+  left: 30px;
+  bottom: 22px;
+}
+#hud .tach-top {
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 16px;
+}
+#hud .speed-box {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  text-align: left;
+}
+#hud .speed-val {
+  font-size: 56px;
+  font-weight: 600;
+  font-style: normal;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  text-shadow: var(--hud-shadow);
+}
+#hud .speed-unit {
+  font-size: 14px;
+  text-transform: lowercase;
+}
+#hud .gear-box {
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+}
+#hud .gear-box .label {
+  display: none;
+}
+#hud .gear-val {
+  font-size: 15px;
+  font-weight: 500;
+  font-style: normal;
+  color: rgba(255, 255, 255, 0.65);
+  text-shadow: var(--hud-shadow);
+}
+#hud .gear-val::before {
+  content: 'gear ';
+}
+#hud .rpm-bar-track {
+  margin-top: 6px;
+  width: 150px;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.2);
+}
+#hud .rpm-bar-fill {
+  background: #fff;
+}
+#hud .drift-meter-row {
+  justify-content: flex-start;
+  gap: 8px;
+  margin-top: 4px;
+}
+#hud .drift-angle-val {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.78);
+  text-shadow: var(--hud-shadow);
+}
+
+/* Controls hint: tiny, centred at the bottom, out of the way */
+#hud .hud-bottom-left {
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+}
+#hud .controls-hint {
+  background: none;
+  border: none;
+  padding: 0;
+  gap: 14px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.55);
+  text-shadow: var(--hud-shadow);
+}
+#hud kbd {
+  background: rgba(255, 255, 255, 0.14);
+  font-weight: 500;
+}
+
+/* Minimap: bare white line, top-right */
+#hud .hud-top-right {
+  top: 18px;
+  right: 22px;
+}
+#hud .minimap-label {
+  display: none;
+}
+#hud .mini-btn {
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  color: rgba(255, 255, 255, 0.85);
+  font-family: var(--hud-font);
+  font-weight: 500;
+  font-size: 10px;
+  padding: 4px 10px;
+  backdrop-filter: blur(6px);
+}
+#hud .mini-btn:hover {
+  border-color: rgba(255, 255, 255, 0.6);
+  color: #fff;
+}
+
+/* Callouts: centred soft-white headline + small subline, like a road hint */
+#hud .hud-top-center .badges-row {
+  position: fixed;
+  top: 30%;
+  left: 50%;
+  transform: translateX(-50%);
+}
+#hud .badge {
+  background: none;
+  box-shadow: none;
+  transform: none;
+  animation: none;
+  padding: 0;
+  font-size: 34px;
+  font-weight: 700;
+  font-style: normal;
+  letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.88);
+  text-shadow: var(--hud-shadow);
+  text-transform: none;
+}
+#hud .badge-gutter {
+  color: #ffe3b0;
+}
+#hud .badge-cliff {
+  color: #ff9a8a;
+}
+
+#hud .isekai-toast {
+  top: 18%;
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+#hud .toast-kicker {
+  color: rgba(255, 255, 255, 0.7);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-shadow: var(--hud-shadow);
+}
+#hud .toast-title {
+  font-size: 24px;
+  font-weight: 700;
+  font-style: normal;
+  text-shadow: var(--hud-shadow);
+}
+#hud .toast-points {
+  color: #ffd79a;
+  font-weight: 600;
+  text-shadow: var(--hud-shadow);
+}
+
+.stage-banner {
+  background: none;
+  border: none;
+  box-shadow: none;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', Arial, sans-serif;
+}
+.stage-banner-kicker {
+  color: rgba(255, 255, 255, 0.75);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.3);
+}
+.stage-banner-title {
+  font-weight: 700;
+  font-style: normal;
+  letter-spacing: -0.01em;
+  text-shadow: 0 2px 22px rgba(0, 0, 0, 0.35);
+}
+.stage-banner-sub {
+  color: #ffd79a;
+  font-weight: 500;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.3);
+}
+
+@media (max-width: 720px) {
+  #hud .hud-top-center {
+    top: 12px;
+    left: 14px;
+  }
+  #hud .hud-top-left {
+    right: 14px;
+    bottom: calc(20% + 10px);
+  }
+  #hud .score-box .value {
+    font-size: 22px;
+  }
+  #hud .hud-bottom-right {
+    left: 14px;
+    right: auto;
+    bottom: calc(20% + 10px);
+  }
+  #hud .speed-val {
+    font-size: 38px;
+  }
+  #hud .badge {
+    font-size: 24px;
+  }
+  #hud .toast-title {
+    font-size: 17px;
+  }
+}
