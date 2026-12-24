@@ -7,6 +7,9 @@ import {
   createCedarGeometry,
   createConcreteTexture,
   createGrainNormalTexture,
+  createGrassCardsGeometry,
+  createGrassCardTexture,
+  createGroundDetailTexture,
   createLeafCardTexture,
   createTrunkGeometry,
   fbm2,
@@ -425,9 +428,10 @@ export class TougeTrack {
     roadNormal.repeat.set(5, 5);
     const roadMat = new THREE.MeshStandardMaterial({
       map: this.createJapaneseRoadTexture(),
+      roughnessMap: createRoadRoughnessTexture(this.config.stageNumber),
       normalMap: roadNormal,
       normalScale: new THREE.Vector2(0.5, 0.5),
-      roughness: 0.74,
+      roughness: 1.0,
       metalness: 0.0,
       side: THREE.DoubleSide,
     });
@@ -600,6 +604,7 @@ export class TougeTrack {
     const gutterMatrices: THREE.Matrix4[] = [];
     const chevronMatrices: THREE.Matrix4[] = [];
     const postMatrices: THREE.Matrix4[] = [];
+    const reflectorMatrices: THREE.Matrix4[] = [];
 
     const dummy = new THREE.Object3D();
     const flatDummy = new THREE.Object3D();
@@ -639,6 +644,13 @@ export class TougeTrack {
             dummy.scale.set(1, 1, 1);
             dummy.updateMatrix();
             postMatrices.push(dummy.matrix.clone());
+            if (i % 6 === 0) {
+              const rp = e0.clone().addScaledVector(s0.right, -side * 0.12);
+              dummy.position.set(rp.x, rp.y + 1.02, rp.z);
+              dummy.rotation.set(0, Math.atan2(-s0.tangent.x, -s0.tangent.z), 0);
+              dummy.updateMatrix();
+              reflectorMatrices.push(dummy.matrix.clone());
+            }
           }
         } else if (b0 === 'cliff_wall' && b1 === 'cliff_wall') {
           const top0 = e0
@@ -742,6 +754,18 @@ export class TougeTrack {
       );
       postMatrices.forEach((m, i) => inst.setMatrixAt(i, m));
       this.group.add(inst);
+    }
+
+    if (reflectorMatrices.length > 0) {
+      const g = new THREE.CircleGeometry(0.075, 14);
+      const inst = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ color: 0xffa41c, side: THREE.DoubleSide }), reflectorMatrices.length);
+      reflectorMatrices.forEach((m, i) => inst.setMatrixAt(i, m));
+      this.group.add(inst);
+      const stem = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.02, 0.02, 0.16, 6), new THREE.MeshStandardMaterial({ color: 0x9aa0a6, metalness: 0.7, roughness: 0.4 }), reflectorMatrices.length);
+      const tmpM = new THREE.Matrix4();
+      const off = new THREE.Matrix4().makeTranslation(0, -0.1, 0);
+      reflectorMatrices.forEach((m, i) => stem.setMatrixAt(i, tmpM.multiplyMatrices(m, off)));
+      this.group.add(stem);
     }
 
     if (openCliffRedMarkers.length > 0) {
@@ -1345,6 +1369,32 @@ export class TougeTrack {
     sun.position.set(160, 145, 760);
     this.group.add(sun);
 
+    // Low mist drifting through the valley
+    const mistColor =
+      this.config.theme === 'cyber_dusk' ? 0xe6c3dd : this.config.theme === 'overdrive' ? 0xf0b8a8 : this.config.theme === 'neon_storm' ? 0xbcd6ea : 0xf2f6f8;
+    const mistTex = createValleyMistTexture(this.config.stageNumber);
+    mistTex.wrapS = THREE.RepeatWrapping;
+    mistTex.wrapT = THREE.RepeatWrapping;
+    mistTex.repeat.set(3, 3);
+    [
+      { y: -24, op: 0.28, speed: 0.004 },
+      { y: -12, op: 0.16, speed: -0.006 },
+    ].forEach((layer) => {
+      const tex = mistTex.clone();
+      tex.needsUpdate = true;
+      const plane = new THREE.Mesh(
+        new THREE.PlaneGeometry(1900, 1900),
+        new THREE.MeshBasicMaterial({ map: tex, color: mistColor, transparent: true, opacity: layer.op, depthWrite: false })
+      );
+      plane.rotation.x = -Math.PI / 2;
+      plane.position.set(80, layer.y, 160);
+      plane.renderOrder = 2;
+      plane.onBeforeRender = () => {
+        tex.offset.x = (performance.now() * 0.001 * layer.speed) % 1;
+      };
+      this.group.add(plane);
+    });
+
     // Soft atmospheric halo around the sun
     const haloCanvas = document.createElement('canvas');
     haloCanvas.width = 256;
@@ -1638,20 +1688,6 @@ export class TougeTrack {
       }
       cols.push(c.r, c.g, c.b);
     }
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
-    const grain = createGrainNormalTexture(this.config.stageNumber * 7 + 3, 256, 32, 6);
-    grain.repeat.set(1, 1);
-    this.group.add(
-      new THREE.Mesh(
-        geo,
-        new THREE.MeshLambertMaterial({
-          vertexColors: true,
-          side: THREE.DoubleSide,
-          normalMap: grain,
-          normalScale: new THREE.Vector2(0.9, 0.9),
-        })
-      )
-    );
 
     // --- Forest: card-leaf broadleaves, tiered cedars, shoulder bushes; all on the ground ---
     const dummy = new THREE.Object3D();
@@ -1756,6 +1792,79 @@ export class TougeTrack {
       plant(x, this.floorHeight(x, z), z, 1.1 + rand() * 0.9, rand() < 0.45);
     }
 
+    // Roadside grass tufts: dense along the guardrail verges and on the clifftops
+    const grassMats: THREE.Matrix4[] = [];
+    const grassCols: THREE.Color[] = [];
+    const grassTint = new THREE.Color(pal.grass);
+    for (const st of strips) {
+      if (st.barrier === 'open_cliff') continue;
+      const [dMin, dMax, count] = st.barrier === 'guardrail' ? [0.35, 5.5, 5] : [3.9, 12, 3];
+      for (let k = 0; k < count; k++) {
+        const d = Math.min(st.maxD, dMin + rand() * (dMax - dMin));
+        groundPoint(st, d, gp);
+        const s = this.samples[st.i];
+        const along = (rand() - 0.5) * 2.6;
+        const sc = 0.7 + rand() * 0.8;
+        dummy.position.set(gp.x + s.tangent.x * along, gp.y - 0.05, gp.z + s.tangent.z * along);
+        dummy.rotation.set(0, rand() * Math.PI, 0);
+        dummy.scale.set(sc * 1.2, sc, sc * 1.2);
+        dummy.updateMatrix();
+        grassMats.push(dummy.matrix.clone());
+        grassCols.push(grassTint.clone().multiplyScalar(1.1 + rand() * 0.5));
+      }
+    }
+
+    // Soft ambient occlusion: darken the ground under and around each tree, and in hollows.
+    const cell = 6;
+    const trunkGrid = new Map<string, Array<[number, number, number]>>();
+    for (const m of trunkMats) {
+      const e = m.elements;
+      const x = e[12];
+      const z = e[14];
+      const sc = Math.hypot(e[0], e[2]);
+      const key = `${Math.floor(x / cell)},${Math.floor(z / cell)}`;
+      let arr = trunkGrid.get(key);
+      if (!arr) trunkGrid.set(key, (arr = []));
+      arr.push([x, z, sc]);
+    }
+    for (let vi = 0; vi < cols.length / 3; vi++) {
+      const x = pos[vi * 3];
+      const z = pos[vi * 3 + 2];
+      const gx = Math.floor(x / cell);
+      const gz = Math.floor(z / cell);
+      let occ = 0;
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          const arr = trunkGrid.get(`${gx + ox},${gz + oz}`);
+          if (!arr) continue;
+          for (const [tx, tz, sc] of arr) {
+            const r = 4.2 * sc;
+            const dd = Math.hypot(x - tx, z - tz);
+            if (dd < r) occ += (1 - dd / r) ** 2;
+          }
+        }
+      }
+      const ao = 1 - Math.min(0.5, occ * 0.32);
+      cols[vi * 3] *= ao;
+      cols[vi * 3 + 1] *= ao;
+      cols[vi * 3 + 2] *= ao;
+    }
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    const grain = createGrainNormalTexture(this.config.stageNumber * 7 + 3, 256, 32, 6);
+    const detail = createGroundDetailTexture(this.config.stageNumber * 11 + 4);
+    this.group.add(
+      new THREE.Mesh(
+        geo,
+        new THREE.MeshLambertMaterial({
+          vertexColors: true,
+          side: THREE.DoubleSide,
+          map: detail,
+          normalMap: grain,
+          normalScale: new THREE.Vector2(0.9, 0.9),
+        })
+      )
+    );
+
     const leafMat = new THREE.MeshLambertMaterial({
       map: createLeafCardTexture(this.config.stageNumber * 3 + 1),
       alphaTest: 0.45,
@@ -1766,16 +1875,27 @@ export class TougeTrack {
     const cedarMat = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
     const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4a3828 });
 
+    // Split every instanced set into spatial chunks so the renderer can skip the ones off screen.
+    const CHUNK = 170;
     const add = (g: THREE.BufferGeometry, mat: THREE.Material, mats: THREE.Matrix4[], tints: THREE.Color[] | null, sway = false) => {
       if (mats.length === 0) return;
-      const inst = new THREE.InstancedMesh(g, mat, mats.length);
+      const buckets = new Map<string, number[]>();
       mats.forEach((m, i) => {
-        inst.setMatrixAt(i, m);
-        if (tints) inst.setColorAt(i, tints[i]);
+        const key = `${Math.floor(m.elements[12] / CHUNK)},${Math.floor(m.elements[14] / CHUNK)}`;
+        let b = buckets.get(key);
+        if (!b) buckets.set(key, (b = []));
+        b.push(i);
       });
-      inst.computeBoundingSphere();
-      if (sway) inst.onBeforeRender = () => tickWind(mat);
-      this.group.add(inst);
+      for (const ids of buckets.values()) {
+        const inst = new THREE.InstancedMesh(g, mat, ids.length);
+        ids.forEach((id, k) => {
+          inst.setMatrixAt(k, mats[id]);
+          if (tints) inst.setColorAt(k, tints[id]);
+        });
+        inst.computeBoundingSphere();
+        if (sway) inst.onBeforeRender = () => tickWind(mat);
+        this.group.add(inst);
+      }
     };
     add(createTrunkGeometry(6), trunkMat, trunkMats, null);
     // dark inner volume so the leaf cards never look see-through
@@ -1783,6 +1903,13 @@ export class TougeTrack {
     add(createCanopyCardsGeometry(10, this.config.stageNumber), leafMat, broadMats, broadCols, true);
     add(createCedarGeometry(), cedarMat, cedarMats, cedarCols);
     add(createCanopyCardsGeometry(6, 40 + this.config.stageNumber), leafMat, bushMats, bushCols, true);
+    const grassMat = new THREE.MeshLambertMaterial({
+      map: createGrassCardTexture(this.config.stageNumber * 17 + 2),
+      alphaTest: 0.4,
+      side: THREE.DoubleSide,
+    });
+    addWindSway(grassMat, 0.05);
+    add(createGrassCardsGeometry(), grassMat, grassMats, grassCols, true);
   }
 
   /**
@@ -2376,6 +2503,62 @@ function createMistTexture(): THREE.CanvasTexture {
     g.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = g;
     ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createRoadRoughnessTexture(seed: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  const rand = mulberry32(seed * 101 + 9);
+  ctx.fillStyle = 'rgb(205,205,205)';
+  ctx.fillRect(0, 0, 256, 512);
+  // polished tyre lanes (same lane layout as the colour map, at half width)
+  ctx.fillStyle = 'rgb(150,150,150)';
+  for (const x of [54, 89, 149, 184]) ctx.fillRect(x, 0, 18, 512);
+  for (let i = 0; i < 40; i++) {
+    const x = rand() * 256;
+    const y = rand() * 512;
+    const r = 10 + rand() * 40;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const v = rand() < 0.5 ? 130 : 235;
+    g.addColorStop(0, `rgba(${v},${v},${v},0.5)`);
+    g.addColorStop(1, `rgba(${v},${v},${v},0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // gutters and edges stay matte
+  ctx.fillStyle = 'rgb(240,240,240)';
+  ctx.fillRect(0, 0, 27, 512);
+  ctx.fillRect(229, 0, 27, 512);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createValleyMistTexture(seed: number): THREE.CanvasTexture {
+  const S = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+  const rand = mulberry32(seed * 53 + 1);
+  for (let i = 0; i < 70; i++) {
+    const x = rand() * S;
+    const y = rand() * S;
+    const r = 20 + rand() * 60;
+    for (const [dx, dy] of [[0, 0], [S, 0], [-S, 0], [0, S], [0, -S]]) {
+      const g = ctx.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, r);
+      g.addColorStop(0, 'rgba(255,255,255,0.35)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x + dx - r, y + dy - r, r * 2, r * 2);
+    }
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

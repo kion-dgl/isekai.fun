@@ -134,6 +134,14 @@ export class GameEngine {
   private readonly hemiLight = new THREE.HemisphereLight(0xbcd8ff, 0x6b5c4f, 1.2);
   private readonly rimLight = new THREE.DirectionalLight(0x88c4ff, 0.9);
   private pmrem: THREE.PMREMGenerator | null = null;
+  // Dynamic resolution: keeps the framerate up on weaker GPUs by lowering render scale.
+  private readonly maxPixelRatio = Math.min(window.devicePixelRatio, 2);
+  private pixelRatio = Math.min(window.devicePixelRatio, 2);
+  private frameMsAvg = 16.7;
+  private lastResChange = 0;
+  private fastSince = 0;
+  private ceilingRatio = Math.min(window.devicePixelRatio, 2);
+  private ceilingUntil = 0;
   private envTarget: THREE.WebGLRenderTarget | null = null;
   private readonly speedlinesCtx: CanvasRenderingContext2D;
 
@@ -541,8 +549,41 @@ export class GameEngine {
     this.truck.root.rotation.set(st.pitch, st.visualYaw, st.roll);
   }
 
+  private adaptResolution(frameMs: number, now: number): void {
+    if (frameMs > 250) return; // tab switch or a hitch, not a real frame
+    this.frameMsAvg += (frameMs - this.frameMsAvg) * 0.05;
+    if (now - this.lastResChange < 1500) return;
+    const minRatio = 0.6;
+    if (this.frameMsAvg > 21 && this.pixelRatio > minRatio) {
+      // too slow: drop render scale, and don't climb back above this for a while
+      this.ceilingRatio = this.pixelRatio;
+      this.ceilingUntil = now + 20000;
+      this.setPixelRatio(Math.max(minRatio, this.pixelRatio - 0.2));
+      this.fastSince = 0;
+      return;
+    }
+    if (this.frameMsAvg < 17.8) {
+      if (!this.fastSince) this.fastSince = now;
+      const ceiling = now < this.ceilingUntil ? this.ceilingRatio - 0.01 : this.maxPixelRatio;
+      if (now - this.fastSince > 4000 && this.pixelRatio + 0.2 <= ceiling + 1e-6) {
+        this.setPixelRatio(Math.min(this.maxPixelRatio, this.pixelRatio + 0.2));
+        this.fastSince = 0;
+      }
+    } else {
+      this.fastSince = 0;
+    }
+  }
+
+  private setPixelRatio(pr: number): void {
+    this.pixelRatio = pr;
+    this.lastResChange = performance.now();
+    this.renderer.setPixelRatio(pr);
+    this.pipeline.setSize(window.innerWidth, window.innerHeight);
+  }
+
   private loop = (now: number): void => {
     requestAnimationFrame(this.loop);
+    if (!this.isRenderingHighlight) this.adaptResolution(now - this.lastTime, now);
     const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
 

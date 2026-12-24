@@ -124,34 +124,151 @@ function periodicNoise(x: number, z: number, period: number, seed: number): numb
   return (a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz) * 2 - 1;
 }
 
-/** Leaf-cluster texture for alpha-tested foliage cards. Greyscale-green so instance colour tints it. */
+/**
+ * Leaf-cluster texture for alpha-tested foliage cards. Greyscale-green so the
+ * instance colour tints it; each leaf is lit from above with a darker underside,
+ * and clusters are darker toward the middle, which reads as self-shadowing.
+ */
 export function createLeafCardTexture(seed: number): THREE.CanvasTexture {
-  const S = 256;
+  const S = 512;
   const canvas = document.createElement('canvas');
   canvas.width = S;
   canvas.height = S;
   const ctx = canvas.getContext('2d')!;
   const rand = mulberry32(seed);
   ctx.clearRect(0, 0, S, S);
-  for (let i = 0; i < 520; i++) {
-    // leaves clustered toward the centre, fading out to a ragged edge
+  // a few twigs underneath
+  ctx.strokeStyle = 'rgba(70,58,40,0.9)';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 7; i++) {
     const a = rand() * Math.PI * 2;
-    const r = Math.pow(rand(), 0.7) * S * 0.46;
+    ctx.beginPath();
+    ctx.moveTo(S / 2, S / 2);
+    ctx.quadraticCurveTo(S / 2 + Math.cos(a + 0.4) * S * 0.2, S / 2 + Math.sin(a + 0.4) * S * 0.2, S / 2 + Math.cos(a) * S * 0.42, S / 2 + Math.sin(a) * S * 0.42);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 1500; i++) {
+    const a = rand() * Math.PI * 2;
+    const rn = Math.pow(rand(), 0.65);
+    const r = rn * S * 0.46;
     const x = S / 2 + Math.cos(a) * r;
     const y = S / 2 + Math.sin(a) * r;
-    const shade = 150 + Math.floor(rand() * 105) - (r / (S * 0.46)) * 40;
-    ctx.fillStyle = `rgb(${Math.floor(shade * 0.82)},${Math.floor(shade)},${Math.floor(shade * 0.7)})`;
+    const base = 120 + Math.floor(rand() * 90) + rn * 45 - (y / S) * 30;
+    const len = 9 + rand() * 9;
+    const wid = 4 + rand() * 3;
+    const rot = a + (rand() - 0.5) * 1.4;
     ctx.save();
     ctx.translate(x, y);
-    ctx.rotate(rand() * Math.PI * 2);
+    ctx.rotate(rot);
+    // underside
+    ctx.fillStyle = `rgb(${Math.floor(base * 0.62)},${Math.floor(base * 0.8)},${Math.floor(base * 0.5)})`;
     ctx.beginPath();
-    ctx.ellipse(0, 0, 7 + rand() * 6, 3 + rand() * 2.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 1, len, wid, 0, 0, Math.PI * 2);
     ctx.fill();
+    // lit top face
+    ctx.fillStyle = `rgb(${Math.floor(base * 0.85)},${Math.floor(base)},${Math.floor(base * 0.66)})`;
+    ctx.beginPath();
+    ctx.ellipse(0, -0.5, len * 0.92, wid * 0.75, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // midrib
+    ctx.strokeStyle = `rgba(255,255,230,0.25)`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-len * 0.8, 0);
+    ctx.lineTo(len * 0.8, 0);
+    ctx.stroke();
     ctx.restore();
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
+  tex.generateMipmaps = true;
+  return tex;
+}
+
+/** Grass blades for alpha-tested cards; greyscale-green, tinted per instance. */
+export function createGrassCardTexture(seed: number): THREE.CanvasTexture {
+  const W = 256;
+  const H = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d')!;
+  const rand = mulberry32(seed);
+  for (let i = 0; i < 260; i++) {
+    const x = 6 + rand() * (W - 12);
+    const h = H * (0.35 + rand() * 0.62);
+    const lean = (rand() - 0.5) * 34;
+    const v = 120 + Math.floor(rand() * 110);
+    ctx.strokeStyle = `rgb(${Math.floor(v * 0.75)},${v},${Math.floor(v * 0.5)})`;
+    ctx.lineWidth = 1 + rand() * 2;
+    ctx.beginPath();
+    ctx.moveTo(x, H);
+    ctx.quadraticCurveTo(x + lean * 0.3, H - h * 0.55, x + lean, H - h);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Three crossed vertical cards with their base at y=0; normals tilted up so grass lights like the ground. */
+export function createGrassCardsGeometry(): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI;
+    const cx = Math.cos(a) * 0.6;
+    const cz = Math.sin(a) * 0.6;
+    const base = pos.length / 3;
+    pos.push(-cx, 0, -cz, cx, 0, cz, cx, 0.85, cz, -cx, 0.85, cz * -1);
+    for (let v = 0; v < 4; v++) nor.push(0, 1, 0);
+    uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
+}
+
+/** Neutral tiling ground detail (grass speckle, pebbles) that multiplies over vertex colours. */
+export function createGroundDetailTexture(seed: number): THREE.CanvasTexture {
+  const S = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+  const rand = mulberry32(seed);
+  ctx.fillStyle = 'rgb(236,236,236)';
+  ctx.fillRect(0, 0, S, S);
+  for (let i = 0; i < 5000; i++) {
+    const x = rand() * S;
+    const y = rand() * S;
+    const v = 170 + Math.floor(rand() * 85);
+    ctx.strokeStyle = `rgba(${v},${v},${v},0.55)`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (rand() - 0.5) * 3, y - 2 - rand() * 4);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 260; i++) {
+    const v = 150 + Math.floor(rand() * 60);
+    ctx.fillStyle = `rgba(${v},${v - 4},${v - 10},0.6)`;
+    ctx.beginPath();
+    ctx.arc(rand() * S, rand() * S, 1 + rand() * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
   return tex;
 }
 
