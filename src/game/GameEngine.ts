@@ -26,8 +26,84 @@ import {
 } from './HighlightRecorder';
 import { MootManager } from './MootManager';
 import { MusicPlayer } from './MusicPlayer';
-import { TougeTrack } from './Track';
+import { START_SAMPLE_INDEX, SUN_DIRECTION, TougeTrack } from './Track';
 import { TruckKun } from './TruckKun';
+import { CinematicPipeline } from './CinematicPipeline';
+
+interface StageLighting {
+  background: number;
+  fogColor: number;
+  fogDensity: number;
+  sunColor: number;
+  sunIntensity: number;
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  rimColor: number;
+  rimIntensity: number;
+  exposure: number;
+}
+
+// Same sky/fog palette as before, with a stronger key light (now casting shadows)
+// and a bit less flat fill so surfaces read with real form.
+const STAGE_LIGHTING: Record<StageConfig['theme'], StageLighting> = {
+  // Stage 1: bright, hazy daytime mountain pass.
+  sunset: {
+    background: 0xc9dbe8,
+    fogColor: 0xc3d2d6,
+    fogDensity: 0.0015,
+    sunColor: 0xfff3dc,
+    sunIntensity: 2.7,
+    hemiSky: 0xd6e8ff,
+    hemiGround: 0x4f5f3a,
+    hemiIntensity: 1.35,
+    rimColor: 0xcfe3ff,
+    rimIntensity: 0.5,
+    exposure: 1.05,
+  },
+  cyber_dusk: {
+    background: 0x472870,
+    fogColor: 0x9e4b8a,
+    fogDensity: 0.00115,
+    sunColor: 0xffc08a,
+    sunIntensity: 2.6,
+    hemiSky: 0xb7a8ff,
+    hemiGround: 0x5a3f58,
+    hemiIntensity: 1.15,
+    rimColor: 0xff6ec7,
+    rimIntensity: 1.0,
+    exposure: 1.1,
+  },
+  neon_storm: {
+    background: 0x21447a,
+    fogColor: 0x3b6fa3,
+    fogDensity: 0.0011,
+    sunColor: 0xd6f4ff,
+    sunIntensity: 2.4,
+    hemiSky: 0x9fd2ff,
+    hemiGround: 0x3e4a5c,
+    hemiIntensity: 1.3,
+    rimColor: 0x66f7ff,
+    rimIntensity: 1.1,
+    exposure: 1.1,
+  },
+  overdrive: {
+    background: 0x5c1845,
+    fogColor: 0xb8385a,
+    fogDensity: 0.00115,
+    sunColor: 0xffb070,
+    sunIntensity: 2.7,
+    hemiSky: 0xffb3c8,
+    hemiGround: 0x5a3040,
+    hemiIntensity: 1.15,
+    rimColor: 0xff4757,
+    rimIntensity: 1.0,
+    exposure: 1.1,
+  },
+};
+
+// Shared sun direction so directional light, PMREM reflections, and visible sun match.
+const SUN_OFFSET = SUN_DIRECTION;
 
 export interface GameCallbacks {
   onTelemetry: (snap: TelemetrySnapshot) => void;
@@ -53,7 +129,25 @@ export class GameEngine {
   public readonly music = new MusicPlayer();
 
   private readonly speedlinesCanvas: HTMLCanvasElement;
+  private readonly pipeline: CinematicPipeline;
+  private readonly sunLight = new THREE.DirectionalLight(0xffd9a8, 2.9);
+  private readonly hemiLight = new THREE.HemisphereLight(0xbcd8ff, 0x6b5c4f, 1.2);
+  private readonly rimLight = new THREE.DirectionalLight(0x88c4ff, 0.9);
+  private pmrem: THREE.PMREMGenerator | null = null;
+  // Dynamic resolution: keeps the framerate up on weaker GPUs by lowering render scale.
+  private readonly maxPixelRatio = Math.min(window.devicePixelRatio, 2);
+  private pixelRatio = Math.min(window.devicePixelRatio, 2);
+  private frameMsAvg = 16.7;
+  private lastResChange = 0;
+  private fastSince = 0;
+  private ceilingRatio = Math.min(window.devicePixelRatio, 2);
+  private ceilingUntil = 0;
+  private envTarget: THREE.WebGLRenderTarget | null = null;
   private readonly speedlinesCtx: CanvasRenderingContext2D;
+  private speedlinesDirty = false;
+  private skipNextResSample = false;
+  private readonly _desiredCamPos = new THREE.Vector3();
+  private readonly _desiredCamLook = new THREE.Vector3();
 
   private keys = new Set<string>();
   private touchState = { gas: 0, brake: 0, steer: 0, drift: false };
@@ -114,18 +208,29 @@ export class GameEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.scene = new THREE.Scene();
-    this.applyStageAtmosphere(this.stageConfig);
 
     this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.25, 1400);
+
     this.setupLighting();
+    this.pipeline = new CinematicPipeline(this.renderer, this.scene, this.camera);
+    this.applyStageAtmosphere(this.stageConfig);
 
     this.track = new TougeTrack(this.stageConfig);
     this.scene.add(this.track.group);
+    this.updateEnvironment();
 
     this.truck = new TruckKun(this.scene);
+    this.truck.root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && !Array.isArray(m.material) && !(m.material as THREE.Material).transparent) {
+        m.castShadow = true;
+      }
+    });
     this.physics = new DriftPhysics(this.track);
     this.moots = new MootManager(this.scene, this.track);
     this.cliffGhosts = new CliffGhosts(this.scene);
@@ -138,32 +243,95 @@ export class GameEngine {
   }
 
   private applyStageAtmosphere(cfg: StageConfig): void {
-    if (cfg.theme === 'sunset') {
-      this.scene.background = new THREE.Color(0x526b9c);
-      this.scene.fog = new THREE.FogExp2(0xc48b9f, 0.0011);
-    } else if (cfg.theme === 'cyber_dusk') {
-      this.scene.background = new THREE.Color(0x472870);
-      this.scene.fog = new THREE.FogExp2(0x9e4b8a, 0.00115);
-    } else if (cfg.theme === 'neon_storm') {
-      this.scene.background = new THREE.Color(0x21447a);
-      this.scene.fog = new THREE.FogExp2(0x3b6fa3, 0.0011);
-    } else {
-      this.scene.background = new THREE.Color(0x5c1845);
-      this.scene.fog = new THREE.FogExp2(0xb8385a, 0.00115);
-    }
+    const l = STAGE_LIGHTING[cfg.theme] ?? STAGE_LIGHTING.sunset;
+    this.scene.background = new THREE.Color(l.background);
+    this.scene.fog = new THREE.FogExp2(l.fogColor, l.fogDensity);
+    this.sunLight.color.setHex(l.sunColor);
+    this.sunLight.intensity = l.sunIntensity;
+    this.hemiLight.color.setHex(l.hemiSky);
+    this.hemiLight.groundColor.setHex(l.hemiGround);
+    this.hemiLight.intensity = l.hemiIntensity;
+    this.rimLight.color.setHex(l.rimColor);
+    this.rimLight.intensity = l.rimIntensity;
+    this.renderer.toneMappingExposure = l.exposure;
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight(0xbcd8ff, 0x6b5c4f, 1.55);
-    this.scene.add(hemi);
+    this.scene.add(this.hemiLight);
 
-    const sunLight = new THREE.DirectionalLight(0xffe0b2, 2.2);
-    sunLight.position.set(190, 240, 320);
-    this.scene.add(sunLight);
+    const sun = this.sunLight;
+    sun.castShadow = true;
+    // Tight frustum + narrow depth range around Truck-kun & overhead gantries/torii/galleries
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.left = -16;
+    sun.shadow.camera.right = 16;
+    sun.shadow.camera.top = 16;
+    sun.shadow.camera.bottom = -16;
+    sun.shadow.camera.near = 250;
+    sun.shadow.camera.far = 390;
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.035;
+    this.scene.add(sun);
+    this.scene.add(sun.target);
 
-    const rimLight = new THREE.DirectionalLight(0x88c4ff, 0.85);
-    rimLight.position.set(-220, 140, -180);
-    this.scene.add(rimLight);
+    this.rimLight.position.set(-220, 140, -180);
+    this.scene.add(this.rimLight);
+  }
+
+  /**
+   * Reflections: render the stage's sky + sun disk + stage-matched ground into a prefiltered
+   * environment map once per stage, so clearcoat paint, glass, guardrails, and road sheen
+   * pick up accurate sky reflections and crisp specular sun glints.
+   */
+  private updateEnvironment(): void {
+    if (!this.pmrem) this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    const l = STAGE_LIGHTING[this.stageConfig.theme] ?? STAGE_LIGHTING.sunset;
+    const envScene = new THREE.Scene();
+
+    const skyGeo = new THREE.SphereGeometry(50, 32, 16);
+    envScene.add(new THREE.Mesh(skyGeo, this.track.skyDome.material));
+
+    const groundGeo = new THREE.CircleGeometry(48, 24);
+    const groundMat = new THREE.MeshBasicMaterial({ color: l.hemiGround });
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -6;
+    envScene.add(ground);
+
+    // Bright sun disk in the PMREM scene gives crisp specular glints aligned with SUN_OFFSET
+    const sunDiskGeo = new THREE.SphereGeometry(4.2, 12, 12);
+    const sunDiskColor = new THREE.Color(l.sunColor).multiplyScalar(5.5);
+    const sunDiskMat = new THREE.MeshBasicMaterial({ color: sunDiskColor });
+    const sunDisk = new THREE.Mesh(sunDiskGeo, sunDiskMat);
+    sunDisk.position.copy(SUN_OFFSET).multiplyScalar(42);
+    envScene.add(sunDisk);
+
+    const target = this.pmrem.fromScene(envScene, 0.02, 0.1, 120);
+    skyGeo.dispose();
+    groundGeo.dispose();
+    groundMat.dispose();
+    sunDiskGeo.dispose();
+    sunDiskMat.dispose();
+
+    this.envTarget?.dispose();
+    this.envTarget = target;
+    this.scene.environment = target.texture;
+    this.scene.environmentIntensity = 0.62;
+  }
+
+  /** Keep the shadow frustum centred on Truck-kun. */
+  private updateSun(): void {
+    const p = this.physics.state.position;
+    this.sunLight.target.position.copy(p);
+    this.sunLight.position.copy(p).addScaledVector(SUN_OFFSET, 320);
+    this.sunLight.target.updateMatrixWorld();
+  }
+
+  private renderFrame(dt: number, speedKmh: number, drifting: boolean): void {
+    this.updateSun();
+    const speedNorm =
+      THREE.MathUtils.clamp((speedKmh - 70) / 100, 0, 1) * 0.75 + (drifting ? 0.05 : 0);
+    this.pipeline.render(dt, speedNorm, this.scene, this.camera);
   }
 
   private bindEvents(): void {
@@ -273,10 +441,12 @@ export class GameEngine {
     this.stageConfig = getStageConfig(stageNum);
     this.applyStageAtmosphere(this.stageConfig);
 
-    // Swap track geometry cleanly
+    // Swap track geometry cleanly and free GPU resources from the previous stage
     this.scene.remove(this.track.group);
+    this.track.dispose();
     this.track = new TougeTrack(this.stageConfig);
     this.scene.add(this.track.group);
+    this.updateEnvironment();
 
     this.physics.setTrack(this.track, carrySpeedMs);
     this.truck.clearTireStreaks();
@@ -370,6 +540,7 @@ export class GameEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.pipeline.setSize(w, h);
     this.speedlinesCanvas.width = w;
     this.speedlinesCanvas.height = h;
   }
@@ -405,8 +576,46 @@ export class GameEngine {
     this.truck.root.rotation.set(st.pitch, st.visualYaw, st.roll);
   }
 
+  private adaptResolution(frameMs: number, now: number): void {
+    if (this.skipNextResSample) {
+      this.skipNextResSample = false;
+      return;
+    }
+    if (frameMs > 250) return; // tab switch or a hitch, not a real frame
+    this.frameMsAvg += (frameMs - this.frameMsAvg) * 0.05;
+    if (now - this.lastResChange < 1500) return;
+    const minRatio = 0.6;
+    if (this.frameMsAvg > 21 && this.pixelRatio > minRatio) {
+      // too slow: drop render scale, and don't climb back above this for a while
+      this.ceilingRatio = this.pixelRatio;
+      this.ceilingUntil = now + 20000;
+      this.setPixelRatio(Math.max(minRatio, this.pixelRatio - 0.2));
+      this.fastSince = 0;
+      return;
+    }
+    if (this.frameMsAvg < 17.8) {
+      if (!this.fastSince) this.fastSince = now;
+      const ceiling = now < this.ceilingUntil ? this.ceilingRatio - 0.01 : this.maxPixelRatio;
+      if (now - this.fastSince > 4000 && this.pixelRatio + 0.2 <= ceiling + 1e-6) {
+        this.setPixelRatio(Math.min(this.maxPixelRatio, this.pixelRatio + 0.2));
+        this.fastSince = 0;
+      }
+    } else {
+      this.fastSince = 0;
+    }
+  }
+
+  private setPixelRatio(pr: number): void {
+    this.pixelRatio = pr;
+    this.lastResChange = performance.now();
+    this.skipNextResSample = true;
+    this.renderer.setPixelRatio(pr);
+    this.pipeline.setSize(window.innerWidth, window.innerHeight);
+  }
+
   private loop = (now: number): void => {
     requestAnimationFrame(this.loop);
+    if (!this.isRenderingHighlight) this.adaptResolution(now - this.lastTime, now);
     const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
 
@@ -427,7 +636,7 @@ export class GameEngine {
         st.position.z + Math.cos(yaw) * 6
       );
       this.truck.updateVisuals(rawDt, 0, 0, 0, false, false, false, false);
-      this.renderer.render(this.scene, this.camera);
+      this.renderFrame(rawDt, 0, false);
       return;
     }
 
@@ -510,7 +719,7 @@ export class GameEngine {
         return;
       } else if (this.mode === 'free' && st.fallTimer >= 1.25) {
         this.wasFalling = false;
-        this.physics.resetToTrack(Math.max(0, st.trackQuery.sample.index - 4));
+        this.physics.resetToTrack(Math.max(START_SAMPLE_INDEX, st.trackQuery.sample.index - 4));
       }
     }
 
@@ -685,7 +894,11 @@ export class GameEngine {
       truckZ: latestSt.position.z,
     });
 
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame(
+      rawDt,
+      Math.abs(latestSt.speedMs) * 3.6,
+      latestSt.isDrifting
+    );
   };
 
   private updateCamera(dt: number, speedKmh: number): void {
@@ -718,19 +931,19 @@ export class GameEngine {
       const height = this.cameraPreset === 'far' ? 5.8 : 3.7;
       const speedPull = THREE.MathUtils.clamp((speedKmh - 70) / 90, 0, 1) * 1.4;
 
-      const desiredPos = new THREE.Vector3(
+      this._desiredCamPos.set(
         st.position.x - sinY * (dist + speedPull),
         st.position.y + height,
         st.position.z - cosY * (dist + speedPull)
       );
-      const desiredLook = new THREE.Vector3(
+      this._desiredCamLook.set(
         st.position.x + sinY * 12,
         st.position.y + 1.2,
         st.position.z + cosY * 12
       );
 
-      this.camPosSmooth.lerp(desiredPos, Math.min(1, dt * 8.5));
-      this.camLookSmooth.lerp(desiredLook, Math.min(1, dt * 11));
+      this.camPosSmooth.lerp(this._desiredCamPos, Math.min(1, dt * 8.5));
+      this.camLookSmooth.lerp(this._desiredCamLook, Math.min(1, dt * 11));
     }
 
     let shakeX = 0;
@@ -765,14 +978,20 @@ export class GameEngine {
     const ctx = this.speedlinesCtx;
     const w = this.speedlinesCanvas.width;
     const h = this.speedlinesCanvas.height;
-    ctx.clearRect(0, 0, w, h);
-
     const intensity =
       THREE.MathUtils.clamp((speedKmh - 90) / 65, 0, 1) +
       (isDrifting ? 0.28 : 0) +
       (isGutterHook ? 0.35 : 0) +
       (isCliffDanger ? 0.35 : 0);
-    if (intensity <= 0.08) return;
+    if (intensity <= 0.08) {
+      if (this.speedlinesDirty) {
+        ctx.clearRect(0, 0, w, h);
+        this.speedlinesDirty = false;
+      }
+      return;
+    }
+    ctx.clearRect(0, 0, w, h);
+    this.speedlinesDirty = true;
 
     const cx = w * 0.5;
     const cy = h * 0.5;
@@ -837,6 +1056,12 @@ export class GameEngine {
         onProgress,
       });
     } finally {
+      for (const [stageIdx, cachedTrack] of replayTrackCache) {
+        if (cachedTrack !== this.track) {
+          cachedTrack.dispose();
+        }
+        void stageIdx;
+      }
       this.isRenderingHighlight = false;
       this.resize();
     }

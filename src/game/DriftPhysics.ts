@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ControlInput } from '../types';
-import { TougeTrack, TrackQuery } from './Track';
+import { START_SAMPLE_INDEX, TougeTrack, TrackQuery } from './Track';
 
 export interface PhysicsState {
   position: THREE.Vector3;
@@ -44,10 +44,10 @@ export class DriftPhysics {
 
   constructor(track: TougeTrack) {
     this.track = track;
-    const start = track.samples[0];
+    const start = track.samples[START_SAMPLE_INDEX];
     const startYaw = Math.atan2(start.tangent.x, start.tangent.z);
     const pos = start.center.clone();
-    const query = track.getClosestSample(pos, 0);
+    const query = track.getClosestSample(pos, START_SAMPLE_INDEX);
 
     this.state = {
       position: pos,
@@ -74,10 +74,10 @@ export class DriftPhysics {
 
   public setTrack(track: TougeTrack, carrySpeedMs = 0): void {
     this.track = track;
-    this.resetToTrack(0, carrySpeedMs);
+    this.resetToTrack(START_SAMPLE_INDEX, carrySpeedMs);
   }
 
-  public resetToTrack(sampleIndex = 0, initialSpeedMs = 0): void {
+  public resetToTrack(sampleIndex = START_SAMPLE_INDEX, initialSpeedMs = 0): void {
     const idx = THREE.MathUtils.clamp(sampleIndex, 0, this.track.samples.length - 1);
     const s = this.track.samples[idx];
     this.state.position.copy(s.center);
